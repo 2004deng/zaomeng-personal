@@ -21,13 +21,15 @@ class KtorServiceGraph(platform: ServerPlatform) {
     val promptLoader = PromptLoader(platform.promptSource)
     val llm = LlmClient(modelApiKeys, storage, requestDiagnostics = modelRequests)
     val characterDiscovery = CharacterDiscoveryService { messages ->
-        llm.chatCompletion(
+        val response = llm.chatCompletion(
             messages = messages,
             temperature = 0.1,
-            maxTokens = 1_200,
+            // 给推理模型足够的空间输出最终 JSON；实际值仍受用户档案 maxTokens 硬上限约束。
+            maxTokens = 4_096,
             requireJsonObject = true,
             context = top.wkbin.zaomeng.ktor.services.LlmRequestContext(task = "character.discovery"),
-        ).choices.firstOrNull()?.message?.content.orEmpty()
+        )
+        top.wkbin.zaomeng.ktor.services.characterDiscoveryContent(response.choices.firstOrNull())
     }
     val worldMemory = WorldMemoryService(storage)
     val originalKnowledge = OriginalKnowledgeService(storage)

@@ -73,6 +73,8 @@ class LlmClient(
             val isOpenAiReasoning = model.startsWith("gpt-5") ||
                 model.startsWith("o1") || model.startsWith("o3") || model.startsWith("o4")
             if (effort.isEmpty() || effort == "auto") return null to null
+            // 日日新开放平台的参数规则与官方 DeepSeek 端点不同，需先于 DeepSeek 分支处理。
+            if ("token.sensenova.cn" in baseUrl) return senseNovaReasoningParams(model, effort)
             if (effort == "off") {
                 return when {
                     isDeepSeekV4Direct -> DISABLED_THINKING to null
@@ -93,9 +95,31 @@ class LlmClient(
             return null to null
         }
 
+        /**
+         * 日日新开放平台（token.sensenova.cn）：
+         * - sensenova-* 用 reasoning_effort:"none" 关闭思考（官方文档与实测）；
+         * - DeepSeek / GLM 系用 thinking:{"type":"disabled"} 关闭思考；
+         * - 统一把 max 收敛为 xhigh，避开 deepseek-v4-flash 对 max 返回 400 的限制。
+         */
+        private fun senseNovaReasoningParams(model: String, effort: String): Pair<JsonObject?, String?> {
+            if (model.startsWith("sensenova-")) {
+                val value = when (effort) {
+                    "off" -> "none"
+                    "max" -> "xhigh"
+                    else -> effort
+                }
+                return null to value
+            }
+            if (effort == "off") return DISABLED_THINKING to null
+            return null to if (effort == "max") "xhigh" else effort
+        }
+
         fun resolveTokenParameter(profile: Map<String, String>, model: String): String {
             val configured = profile["token_parameter"]?.trim()?.lowercase().orEmpty()
             if (configured in setOf("max_tokens", "max_completion_tokens")) return configured
+            val baseUrl = profile["base_url"]?.trim()?.lowercase().orEmpty()
+            // 日日新开放平台的对话文档与示例统一使用 max_tokens。
+            if ("token.sensenova.cn" in baseUrl) return "max_tokens"
             val normalizedModel = model.trim().lowercase()
             return if (
                 normalizedModel.startsWith("gpt-5") || normalizedModel.startsWith("o1") ||
@@ -223,8 +247,11 @@ class LlmClient(
         }
         val baseUrl = profile["base_url"]?.trim()?.lowercase().orEmpty()
         // DeepSeek V4 官方端点明确支持 Chat Completions JSON Output。
+        // 日日新开放平台的对话模型目录声明支持 json_mode。
         // 未声明能力的第三方 OpenAI-compatible 服务仍靠提示词约束，避免请求参数不兼容。
-        return if ("api.deepseek.com" in baseUrl && model.startsWith("deepseek-v4-")) {
+        return if (("api.deepseek.com" in baseUrl && model.startsWith("deepseek-v4-")) ||
+            "token.sensenova.cn" in baseUrl
+        ) {
             ResponseFormat(type = "json_object")
         } else {
             null
@@ -312,7 +339,7 @@ class LlmClient(
                 PlatformLog.e(TAG, "Anthropic native endpoint is not supported; configure an OpenAI-compatible gateway")
                 return emptyMap()
             }
-            val rawBaseUrl = profile.baseUrl?.ifBlank { null }
+            val rawBaseUrl = profile.baseUrl?.trim()?.trimEnd('/')?.ifBlank { null }
                 ?: if (provider.trim().equals("ollama", ignoreCase = true)) {
                     "http://127.0.0.1:11434/v1"
                 } else {
@@ -978,7 +1005,8 @@ class LlmClient(
         return line.substring(5).trimStart()
     }
 
-    private fun modelApiError(statusCode: Int, statusDescription: String, body: String): IllegalStateException {
+    internal fun modelApiError(statusCode: Int, statusDescription: String, body: String): IllegalStateException {
+        modelRateLimitError(statusCode)?.let { return it }
         val message = runCatching { json.decodeFromString<ErrorResponse>(body).error.message }
             .getOrNull()
             ?.takeIf { it.isNotBlank() }
@@ -1047,3 +1075,14 @@ internal suspend fun <T> consumeDecodedSsePayload(
     consume(decoded)
     return true
 }
+
+/** 429 限流给出可操作提示；其他状态返回 null，由调用方补充原始错误。 */
+internal fun modelRateLimitError(statusCode: Int): IllegalStateException? =
+    if (statusCode == 429) {
+        IllegalStateException(
+            "模型服务限流（429）：请求次数或 Token 速率超出配额，请等待片刻后重试，" +
+                "或降低思考强度、减少并发。",
+        )
+    } else {
+        null
+    }

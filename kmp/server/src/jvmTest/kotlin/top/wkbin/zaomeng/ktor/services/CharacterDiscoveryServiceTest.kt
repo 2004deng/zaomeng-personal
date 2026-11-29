@@ -152,6 +152,24 @@ class CharacterDiscoveryServiceTest {
     }
 
     @Test
+    fun `separate final JSON and loose markdown output are decoded safely`() = runBlocking {
+        val responses = listOf(
+            """<think>示例：{"characters":[]}，继续分析。</think>{"characters":["林晚","沈照"]}""",
+            """草稿：{"characters":["林晚"]}
+最终：{"characters":["林晚","沈照"]}""",
+            """{"meta":{"characters":[]},"result":{"characters":["林晚","沈照"]}}""",
+            """- **林晚**
+- **沈照**""",
+            """说明：{"note":"文本里的括号 {[] } 不应破坏解析"}
+{"characters":["林晚","沈照"]}""",
+        )
+        for (raw in responses) {
+            val service = CharacterDiscoveryService { raw }
+            assertEquals(listOf("林晚", "沈照"), service.discover(request()).characters, raw)
+        }
+    }
+
+    @Test
     fun `empty or entirely ungrounded lists provide actionable failure`() = runBlocking {
         for (raw in listOf(response(), response("不存在的人物"))) {
             val service = CharacterDiscoveryService { raw }
@@ -159,6 +177,28 @@ class CharacterDiscoveryServiceTest {
 
             assertTrue(error.message.orEmpty().contains("正文"))
             assertTrue(error.message.orEmpty().contains("手动填写"))
+        }
+    }
+
+    @Test
+    fun `model response extraction distinguishes empty and truncated choices`() {
+        val valid = LlmClient.Choice(
+            index = 0,
+            message = LlmClient.ChatMessage(role = "assistant", content = "{\"characters\":[\"林晚\"]}"),
+            finish_reason = "stop",
+        )
+        assertEquals("{\"characters\":[\"林晚\"]}", characterDiscoveryContent(valid))
+
+        val failures = listOf(
+            null to "候选内容",
+            LlmClient.Choice(index = 0, message = null, finish_reason = "stop") to "空",
+            LlmClient.Choice(index = 0, message = LlmClient.ChatMessage(content = " "), finish_reason = "stop") to "空",
+            LlmClient.Choice(index = 0, message = LlmClient.ChatMessage(content = "{"), finish_reason = "length") to "Token 上限",
+        )
+        failures.forEach { (choice, expected) ->
+            val error = assertFailsWith<IllegalStateException> { characterDiscoveryContent(choice) }
+            assertTrue(error.message.orEmpty().contains(expected), error.message)
+            assertTrue(!error.message.orEmpty().contains("characters 字符串数组"))
         }
     }
 

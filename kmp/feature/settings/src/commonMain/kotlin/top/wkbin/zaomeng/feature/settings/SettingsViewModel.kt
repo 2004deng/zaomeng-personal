@@ -87,6 +87,16 @@ val modelCatalogs = listOf(
         ),
         needsApiKey = false,
     ),
+    ModelCatalog(
+        "sensenova", "商汤日日新", "openai-compatible", "https://token.sensenova.cn/v1",
+        listOf(
+            ModelChoice("sensenova-6.8-flash-lite", "日日新 6.8 Flash-Lite"),
+            ModelChoice("deepseek-v4-flash", "DeepSeek V4 Flash"),
+            ModelChoice("deepseek-v4-pro", "DeepSeek V4 Pro"),
+            ModelChoice("glm-5.2", "GLM-5.2"),
+            ModelChoice("kimi-k3", "Kimi K3")
+        ),
+    ),
     ModelCatalog("custom", "自定义", "openai-compatible", "", emptyList()),
 )
 

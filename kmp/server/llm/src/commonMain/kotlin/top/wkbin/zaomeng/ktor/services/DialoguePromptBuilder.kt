@@ -619,6 +619,10 @@ class DialoguePromptBuilder(
         turnSystemParts.add(instructions["group_chat_rule"]?.toString()?.trim().orEmpty())
         turnSystemParts.add(instructions["mention_rule"]?.toString()?.trim().orEmpty())
         turnSystemParts.add(instructions["temporary_npc_rule"]?.toString()?.trim().orEmpty())
+        when (messageKind) {
+            "narration" -> turnSystemParts.add(promptLoader.getTurnSystemRule("narration_progression_rule"))
+            "plot" -> turnSystemParts.add(promptLoader.getTurnSystemRule("director_execution_rule"))
+        }
 
         val speakerPlan = (payload["speaker_plan"] as? Map<*, *>)?.mapKeys { it.key.toString() } ?: emptyMap()
         val responderHints = rawResponderHints

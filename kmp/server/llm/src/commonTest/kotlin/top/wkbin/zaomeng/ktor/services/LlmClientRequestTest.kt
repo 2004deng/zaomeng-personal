@@ -14,6 +14,57 @@ import kotlin.test.assertTrue
 
 class LlmClientRequestTest {
     @Test
+    fun `senseNova gateway uses max_tokens and maps reasoning levels safely`() {
+        val baseUrl = "https://token.sensenova.cn/v1"
+
+        assertEquals(
+            "max_tokens",
+            LlmClient.resolveTokenParameter(
+                mapOf("base_url" to baseUrl, "token_parameter" to "auto"),
+                "glm-5.2",
+            ),
+        )
+
+        val flashOff = LlmClient.resolveReasoningParams(
+            mapOf("base_url" to baseUrl, "model" to "sensenova-6.8-flash-lite", "reasoning_effort" to "off"),
+        )
+        assertEquals(null, flashOff.first)
+        assertEquals("none", flashOff.second)
+
+        val deepseekOff = LlmClient.resolveReasoningParams(
+            mapOf("base_url" to baseUrl, "model" to "deepseek-v4-flash", "reasoning_effort" to "off"),
+        )
+        assertEquals(null, deepseekOff.second)
+        assertEquals("disabled", deepseekOff.first?.get("type")?.jsonPrimitive?.content)
+
+        val strongest = LlmClient.resolveReasoningParams(
+            mapOf("base_url" to baseUrl, "model" to "glm-5.2", "reasoning_effort" to "max"),
+        )
+        assertEquals("xhigh", strongest.second)
+        assertEquals(
+            null,
+            LlmClient.resolveReasoningParams(
+                mapOf("base_url" to baseUrl, "model" to "glm-5.2", "reasoning_effort" to "auto"),
+            ).second,
+        )
+        assertEquals(
+            "high",
+            LlmClient.resolveReasoningParams(
+                mapOf("base_url" to baseUrl, "model" to "sensenova-6.8-flash-lite", "reasoning_effort" to "high"),
+            ).second,
+        )
+    }
+
+    @Test
+    fun `rate limited responses surface an actionable message`() {
+        val limited = modelRateLimitError(429)
+
+        assertTrue(limited?.message.orEmpty().contains("限流"), limited?.message)
+        assertTrue(limited?.message.orEmpty().contains("429"), limited?.message)
+        assertEquals(null, modelRateLimitError(400))
+    }
+
+    @Test
     fun `json output request serializes native response format`() {
         val request = LlmClient.ChatCompletionRequest(
             model = "deepseek-v4-flash",

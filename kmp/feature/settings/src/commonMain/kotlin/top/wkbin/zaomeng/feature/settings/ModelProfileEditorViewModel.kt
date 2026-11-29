@@ -418,6 +418,15 @@ fun modelReasoningEfforts(
             listOf("auto", "low", "medium", "high")
         }
     }
+    if (baseUrl.contains("token.sensenova.cn", ignoreCase = true)) {
+        // 日日新开放平台：sensenova-* 用 reasoning_effort 控制思考，DeepSeek/GLM 系用 thinking 对象；
+        // kimi-k3 没有可靠的思考档位资料，只提供 auto/off。
+        return if (normalizedModel.startsWith("kimi-")) {
+            listOf("auto", "off")
+        } else {
+            listOf("auto", "off", "low", "medium", "high", "xhigh")
+        }
+    }
     if (normalizedModel.startsWith("deepseek-v4-")) {
         return if (baseUrl.contains("api.deepseek.com", ignoreCase = true)) {
             listOf("auto", "off", "low", "medium", "high", "xhigh")

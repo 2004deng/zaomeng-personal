@@ -2,6 +2,7 @@ package top.wkbin.zaomeng.feature.settings
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class ModelReasoningCapabilitiesTest {
     @Test
@@ -54,6 +55,24 @@ class ModelReasoningCapabilitiesTest {
         assertEquals(
             listOf("step-3.7-flash", "step-3.5-flash"),
             catalog.models.map { it.id },
+        )
+    }
+
+    @Test
+    fun senseNovaIsAvailableAsBuiltInCatalogWithMatchingReasoningLevels() {
+        val catalog = modelCatalogs.first { it.id == "sensenova" }
+
+        assertEquals("商汤日日新", catalog.title)
+        assertEquals("openai-compatible", catalog.provider)
+        assertEquals("https://token.sensenova.cn/v1", catalog.baseUrl)
+        assertTrue(catalog.models.any { it.id == "sensenova-6.8-flash-lite" })
+        assertEquals(
+            listOf("auto", "off", "low", "medium", "high", "xhigh"),
+            modelReasoningEfforts(catalog.provider, catalog.baseUrl, "glm-5.2"),
+        )
+        assertEquals(
+            listOf("auto", "off"),
+            modelReasoningEfforts(catalog.provider, catalog.baseUrl, "kimi-k3"),
         )
     }
 

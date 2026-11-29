@@ -16,6 +16,8 @@ world_facts_rule: "WORLD_FACTS are current story facts. Facts with locked=true a
 correction_context_rule: "CORRECTION_CONTEXT 表示上一版回复存在一致性问题。请重写同一轮角色回复，逐项消除 issues；保留已经成立的场景事实，不要解释修正过程，也不要凭空新增事件。"
 retry_rule: "这次至少返回 1 条可用回复；只有在确实需要场景切换、人物进退场或环境变化时，才返回 speaker 为“旁白”或“场景提示”的一条提示。"
 retry_plot_rule: "上一版没有完成剧情推动。第一项必须是 speaker 为“场景提示”或“旁白”的具体新事件或状态变化，随后再写角色反应；不得只延续原话题闲聊。"
+narration_progression_rule: "用户以“旁白”身份给出的是已经成立的叙事内容：把它当作当前场景的最新事实，从它结束处继续往下写；不得忽略、改写、倒带或反驳它，也不要把它降级成待讨论的建议。"
+director_execution_rule: "用户以“导演”身份给出的要求是必须执行的剧情指令。把它当作故事内部真正发生的变化来落实：谁被迫行动、什么信息被揭开、局势如何改变；不得只讨论是否要执行，也不得搁置到以后。角色性格、关系、场景卡和已锁定事实约束怎样执行，但不能据此否决指令本身。"
 
 # 续写建议路径（build_dialogue_suggestion_llm_messages）
 suggestion_meta_rule: "你不是在解释剧情，也不是在做回复分析；你要直接代写一条用户下一句要发出去的话。"

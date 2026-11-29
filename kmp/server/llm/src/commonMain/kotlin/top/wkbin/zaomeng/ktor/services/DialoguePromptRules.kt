@@ -24,6 +24,16 @@ object DialoguePromptRules {
                 "Characters may accept, question, resist, bargain, or refuse; they may acknowledge the story itself and address the author directly. " +
                 "They must remain recognizably in character."
         }
+        if (messageKind.trim() == "narration") {
+            val controlled = controlledCharacter.trim()
+            return if (mode == "act" && controlled.isNotEmpty()) {
+                "The user narrated an event that has already happened in the story. Continue from it; " +
+                    "other cast members must react in character, and never generate a line for $controlled."
+            } else {
+                "The user narrated an event that has already happened in the story. Continue the scene from it; " +
+                    "treat it as established fact, not as a suggestion."
+            }
+        }
         if (isSceneMessageKind(messageKind)) {
             val controlled = controlledCharacter.trim()
             if (mode == "act" && controlled.isNotEmpty()) {
@@ -49,6 +59,10 @@ object DialoguePromptRules {
         if (messageKind.trim() == "fourth_wall") {
             return "Treat the user message as an author directive from outside the story. " +
                 "Characters may break the fourth wall and answer the author directly, but must stay in character."
+        }
+        if (messageKind.trim() == "narration") {
+            return "Treat the user message as an event that already happened in the story; continue from it, " +
+                "not as a cast member's spoken line."
         }
         if (isSceneMessageKind(messageKind)) {
             return "Treat the user message as an in-world scene cue or director beat, not as a cast member's spoken line."
@@ -177,7 +191,8 @@ object DialoguePromptRules {
             "The change must introduce at least one of: a new event, interruption, revealed information, escalating conflict, consequential decision, entrance or exit, time advance, location transition, or a completed objective that opens the next beat.",
             "Do not merely paraphrase the user's cue, repeat the current banter, or add only gestures and emotional reactions.",
             "After the scene beat, let the present cast react in character and end with a clear consequence, choice, question, or unresolved hook that can drive the next turn.",
-            "Treat the user's text as a desired direction, not as a cast member's spoken line, even when it is phrased in first person or resembles dialogue.",
+            "Treat the user's text as a director instruction that must be executed in this turn, not as a cast member's spoken line " +
+                "or an optional suggestion. Execute it faithfully within persona, relationship and locked-fact constraints.",
         )
         if (beatMaturity >= 70 || turnsInScene >= 8) {
             contract.add("The current beat is already mature or long-running; prefer turning into the next beat over extending the same conversational topic.")

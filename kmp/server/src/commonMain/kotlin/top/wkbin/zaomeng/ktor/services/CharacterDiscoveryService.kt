@@ -13,6 +13,15 @@ import top.wkbin.zaomeng.data.api.CHARACTER_DISCOVERY_MAX_EXCERPT_CHARS
 import top.wkbin.zaomeng.data.api.DiscoverCharactersRequest
 import top.wkbin.zaomeng.data.api.DiscoveredCharactersDto
 
+internal fun characterDiscoveryContent(choice: LlmClient.Choice?): String {
+    val candidate = choice ?: throw IllegalStateException("模型未返回人物识别候选内容，请检查模型服务后重试。")
+    if (candidate.finish_reason.equals("length", ignoreCase = true)) {
+        throw IllegalStateException("人物识别输出达到模型 Token 上限，请尝试降低模型思考强度、提高档案最大输出 Token 后重试，或手动填写人物名。")
+    }
+    return candidate.message?.content?.takeIf(String::isNotBlank)
+        ?: throw IllegalStateException("模型返回了空的人物识别内容，请检查模型服务后重试，或手动填写人物名。")
+}
+
 /** Finds suggested names from a bounded excerpt without creating or changing a run. */
 class CharacterDiscoveryService(
     private val completion: suspend (List<LlmClient.ChatMessage>) -> String,
@@ -84,8 +93,9 @@ class CharacterDiscoveryService(
         val text = raw.trim().removePrefix("\uFEFF")
         val candidates = buildList {
             add(text)
-            extractJsonObject(text)?.let(::add)
-            extractJsonArray(text)?.let(::add)
+            // 模型可能在思考文本中先给出一个 JSON 示例，再在后面输出最终对象。
+            // 按出现位置倒序尝试，优先采用最后一个完整 JSON 值，避免把思考示例当成最终名单。
+            addAll(extractJsonValues(text).asReversed())
         }.distinct()
         for (candidate in candidates) {
             val element = runCatching { json.parseToJsonElement(candidate) }.getOrNull() ?: continue
@@ -96,37 +106,78 @@ class CharacterDiscoveryService(
         throw IllegalStateException("模型返回的人物列表格式不正确，请重试；需要 characters 字符串数组。")
     }
 
-    private fun extractJsonObject(text: String): String? {
-        val start = text.indexOf('{')
-        val end = text.lastIndexOf('}')
-        return if (start >= 0 && end > start) text.substring(start, end + 1) else null
-    }
-
-    private fun extractJsonArray(text: String): String? {
-        val start = text.indexOf('[')
-        val end = text.lastIndexOf(']')
-        return if (start >= 0 && end > start) text.substring(start, end + 1) else null
-    }
-
-    /** 兼容模型常见偏差：JSON 围栏、前后解释、额外字段、顶层数组、人物对象数组、包装对象。 */
-    private fun namesFromElement(element: JsonElement, depth: Int = 2): List<String>? = when (element) {
-        is JsonArray -> namesFromArray(element)
-            ?: if (depth > 0) {
-                element.firstNotNullOfOrNull { item -> namesFromElement(item, depth - 1) }
-            } else {
-                null
+    /** 提取文本中彼此独立的完整 JSON 对象/数组，忽略字符串里的括号。 */
+    private fun extractJsonValues(text: String): List<String> {
+        val values = mutableListOf<String>()
+        var index = 0
+        while (index < text.length) {
+            if (text[index] == '{' || text[index] == '[') {
+                val end = findJsonEnd(text, index)
+                if (end != null) {
+                    values += text.substring(index, end + 1)
+                    index = end + 1
+                    continue
+                }
             }
+            index++
+        }
+        return values
+    }
+
+    private fun findJsonEnd(text: String, start: Int): Int? {
+        val expectedClosers = ArrayDeque<Char>()
+        var inString = false
+        var escaped = false
+        for (index in start until text.length) {
+            val char = text[index]
+            if (inString) {
+                when {
+                    escaped -> escaped = false
+                    char == '\\' -> escaped = true
+                    char == '"' -> inString = false
+                }
+                continue
+            }
+            when (char) {
+                '"' -> inString = true
+                '{' -> expectedClosers.addLast('}')
+                '[' -> expectedClosers.addLast(']')
+                '}', ']' -> {
+                    if (expectedClosers.isEmpty() || expectedClosers.removeLast() != char) return null
+                    if (expectedClosers.isEmpty()) return index
+                }
+            }
+        }
+        return null
+    }
+
+    private fun namesFromElement(element: JsonElement, depth: Int = 2): List<String>? = when (element) {
+        is JsonArray -> {
+            val direct = namesFromArray(element)
+            if (direct?.isNotEmpty() == true || depth <= 0) {
+                direct
+            } else {
+                firstNonEmptyNested(element.asSequence(), depth, fallback = direct)
+            }
+        }
         is JsonObject -> {
             val container = listOf("characters", "names", "人物")
                 .firstNotNullOfOrNull { key -> element[key] }
             if (container != null) {
-                namesFromElement(container, depth)
+                val direct = namesFromElement(container, depth)
+                if (direct?.isNotEmpty() == true || depth <= 0) {
+                    direct
+                } else {
+                    // 空的 meta.characters 不应遮蔽同一包装对象中后面的 result.characters。
+                    firstNonEmptyNested(element.values.asSequence(), depth, fallback = direct)
+                }
             } else if (depth > 0) {
                 // 支持 {"result":{"characters":[...]}} 一类外层包装，但不把额外文字字段当人名。
-                element.values
-                    .asSequence()
-                    .filter { it is JsonObject || it is JsonArray }
-                    .firstNotNullOfOrNull { value -> namesFromElement(value, depth - 1) }
+                firstNonEmptyNested(
+                    element.values.asSequence().filter { it is JsonObject || it is JsonArray },
+                    depth,
+                    fallback = null,
+                )
             } else {
                 null
             }
@@ -144,6 +195,20 @@ class CharacterDiscoveryService(
                 }
             }
         }
+    }
+
+    private fun firstNonEmptyNested(
+        elements: Sequence<JsonElement>,
+        depth: Int,
+        fallback: List<String>?,
+    ): List<String>? {
+        var empty: List<String>? = fallback
+        for (value in elements) {
+            val names = namesFromElement(value, depth - 1) ?: continue
+            if (names.isNotEmpty()) return names
+            empty = names
+        }
+        return empty
     }
 
     private fun namesFromArray(array: JsonArray): List<String>? {
@@ -170,11 +235,19 @@ class CharacterDiscoveryService(
             .filter { it.isNotEmpty() }
     }
 
-    /** 只去掉普通空格和引号；保留 \r、\t、换行等控制字符，交给调用方过滤掉。 */
+    /** 只去掉普通空格和引号；保留 Markdown 标记和控制字符供相应解析/校验处理。 */
     private fun trimName(value: String): String = value
         .trim(' ', '\u3000')
         .trim('"', '\'', '「', '」', '『', '』', '[', ']')
         .trim(' ', '\u3000')
+
+    private fun stripMarkdownEmphasis(value: String): String {
+        val name = value.trim()
+        val marker = listOf("**", "__", "*", "_", "`")
+            .firstOrNull { name.startsWith(it) && name.endsWith(it) && name.length > it.length * 2 }
+            ?: return name
+        return name.substring(marker.length, name.length - marker.length).trim()
+    }
 
     /** 最后的纯文本兜底：只接受 Markdown 列表，避免把解释性段落当成人名。 */
     private fun plainTextNames(text: String): List<String>? {
@@ -182,7 +255,7 @@ class CharacterDiscoveryService(
         val items = text.lines()
             .map(String::trim)
             .filter { it.isNotEmpty() && bullet.containsMatchIn(it) }
-            .flatMap { line -> splitNames(line.replaceFirst(bullet, "")) }
+            .flatMap { line -> splitNames(stripMarkdownEmphasis(line.replaceFirst(bullet, ""))) }
         return items.takeIf { it.isNotEmpty() && it.size <= MAX_CHARACTERS }
     }
 

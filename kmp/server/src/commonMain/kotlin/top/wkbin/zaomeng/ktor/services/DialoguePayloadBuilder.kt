@@ -1049,8 +1049,12 @@ class DialoguePayloadBuilder(
         val responseCountRule = when (normalizedMessageKind) {
             "plot" -> {
                 val characterReplyLimit = maxOf(0, responseLimitHint - 1)
-                "Return exactly one concrete scene-level beat first as 场景提示 or 旁白" +
+                "Return exactly one concrete scene-level beat first as 场景提示 or 旁白 that carries out the director instruction" +
                     (if (characterReplyLimit > 0) ", followed by 1-$characterReplyLimit present-character reactions." else ".")
+            }
+            "narration" -> {
+                "First continue directly from the user's narration with one concrete scene-level beat as 场景提示 or 旁白, " +
+                    "then let present characters react. Treat the narrated event as already true."
             }
             "fourth_wall" -> {
                 "Return 1-$responseLimitHint in-character replies. " +
@@ -1068,7 +1072,12 @@ class DialoguePayloadBuilder(
                     "Let the cast respond to the author as living characters, not as obedient plot pieces. " +
                         "A response may obey, push back, negotiate, question the author, or refuse."
                 } else if (normalizedMessageKind == "plot") {
-                    "Materially advance the story while keeping every reply faithful to the persona bundle, relationship context, and scene mode."
+                    "Carry out the user's director instruction as a mandatory story event: make it actually happen in this turn, " +
+                        "then let the cast react in character. Persona, relationships, scene card and locked facts shape how it happens, " +
+                        "never whether it happens."
+                } else if (normalizedMessageKind == "narration") {
+                    "Continue the story from the user's narration, treating it as already-established canon: " +
+                        "move forward from where it ends, then let the cast react in character."
                 } else {
                     "Keep every reply faithful to the persona bundle, relationship context, and scene mode."
                 }
@@ -1163,7 +1172,11 @@ class DialoguePayloadBuilder(
                     "Do not add a standalone scene beat unless a concrete physical action is required. "
             } else if (normalizedMessageKind == "plot") {
                 "Return the required scene-level beat first, then in-world character reactions. " +
-                    "The scene beat must materially change the situation; do not use it for a minor gesture or a summary of existing dialogue. "
+                    "The beat must carry out the director instruction as an irreversible change to the situation; " +
+                    "do not substitute a minor gesture, a summary, or a debate about whether to comply. "
+            } else if (normalizedMessageKind == "narration") {
+                "Return the next scene-level beat first, continuing from the user's narration as an already-true event, " +
+                    "then in-world character reactions. Do not restate, soften, contradict, or defer the narration. "
             } else {
                 "Return only in-world character replies. " +
                     "Do not split obvious small actions into standalone narration; keep them inside the speaking character's line with brief parenthetical action. "
