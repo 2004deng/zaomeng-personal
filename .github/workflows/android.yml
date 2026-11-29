@@ -122,6 +122,14 @@ jobs:
             exit 1
           }
 
+      - name: Upload diagnostic release APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zaomeng-release-apk-diagnostic
+          path: kmp/app/androidApp/build/outputs/apk/release/*.apk
+          if-no-files-found: warn
+
       - name: Verify APK signature and identity
         working-directory: kmp
         shell: bash
@@ -145,13 +153,15 @@ jobs:
             exit 1
           fi
           BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
-          "$BT/apksigner" verify --print-certs "$APK"
-          CERT=$("$BT/apksigner" verify --print-certs "$APK" 2>&1 | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1 | tr -d '\r')
+          APKSIGNER_OUT=$("$BT/apksigner" verify --print-certs "$APK" 2>&1 || true)
+          printf '%s\n' "$APKSIGNER_OUT"
+          CERT=$(printf '%s\n' "$APKSIGNER_OUT" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1 | tr -d '\r')
           KEYSTORE_CERT=$(keytool -list -v -keystore personal-release.jks -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" 2>/dev/null | sed -n 's/.*SHA256: //p' | head -1 | tr -d ':\r' | tr 'A-F' 'a-f')
           echo "cert_sha256=$CERT"
           echo "keystore_sha256=$KEYSTORE_CERT"
           if [ "$CERT" != "$EXPECTED_CERT_SHA256" ] || [ "$KEYSTORE_CERT" != "$EXPECTED_CERT_SHA256" ]; then
-            echo "::error::cert_mismatch apk=${CERT:-EMPTY} keystore=${KEYSTORE_CERT:-EMPTY} expected=$EXPECTED_CERT_SHA256"
+            APKSIGNER_BRIEF=$(printf '%s' "$APKSIGNER_OUT" | head -8 | tr '\n' '|')
+            echo "::error::cert_mismatch apk=${CERT:-EMPTY} keystore=${KEYSTORE_CERT:-EMPTY} expected=$EXPECTED_CERT_SHA256 apksigner=$APKSIGNER_BRIEF"
             echo "expected=$EXPECTED_CERT_SHA256"
             echo "apk=$CERT"
             echo "keystore=$KEYSTORE_CERT"
