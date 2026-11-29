@@ -103,10 +103,21 @@ class CharacterDiscoveryServiceTest {
     }
 
     @Test
+    fun `format failure asks the model once more with the exact contract`() = runBlocking {
+        var calls = 0
+        val service = CharacterDiscoveryService {
+            calls++
+            if (calls == 1) "not JSON" else response("林晚", "沈照")
+        }
+
+        assertEquals(listOf("林晚", "沈照"), service.discover(request()).characters)
+        assertEquals(2, calls)
+    }
+
+    @Test
     fun `malformed or wrong shaped model replies fail without exposing raw output`() = runBlocking {
         val malformed = listOf(
             "not JSON private-text",
-            "{\"characters\":\"林晚\"}",
             "{\"characters\":[1]}",
             "{\"characters\":[null]}",
             "{}",
@@ -130,6 +141,9 @@ class CharacterDiscoveryServiceTest {
             "{\"人物\":[\"林晚\",\"沈照\"]}",
             "{\"characters\":[{\"name\":\"林晚\"},{\"name\":\"沈照\"}]}",
             "[\"林晚\",\"沈照\"]",
+            "{\"characters\":\"林晚、沈照\"}",
+            "{\"result\":{\"characters\":[\"林晚\",\"沈照\"]}}",
+            "- 林晚\n- 沈照",
         )
         for (raw in responses) {
             val service = CharacterDiscoveryService { raw }

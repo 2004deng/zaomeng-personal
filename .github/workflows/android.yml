@@ -1,5 +1,9 @@
 name: Android APK
 
+env:
+  # 本地 personal-release.jks 的证书指纹。CI 签出的包必须和本地包一致，才能互相覆盖安装。
+  EXPECTED_CERT_SHA256: f36ce6b8f2b8df4a5eed38c3cc1d78f420c266d2f5d10729f2cde137ad5608dc
+
 # push 到 main：先跑测试，通过后才构建并发布 APK；测试失败则不发布，apk-latest 保持上一个可用版本。
 # 手动触发时可勾选 skip_tests 跳过测试直接出包（紧急用）。
 on:
@@ -90,7 +94,16 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::缺少 KEYSTORE_BASE64；CI 不能产出和本地可互相覆盖的 APK。"
+            exit 1
+          fi
+          if [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD 未配置完整。"
+            exit 1
+          fi
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > personal-release.jks
+          test -s personal-release.jks
           {
             echo "storeFile=personal-release.jks"
             echo "storePassword=$KEYSTORE_PASSWORD"
@@ -130,6 +143,14 @@ jobs:
           fi
           BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
           "$BT/apksigner" verify --print-certs "$APK"
+          CERT=$("$BT/apksigner" verify --print-certs "$APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1)
+          echo "cert_sha256=$CERT"
+          if [ "$CERT" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::CI 签名证书与本地 personal-release.jks 不一致，产物无法覆盖安装。"
+            echo "expected=$EXPECTED_CERT_SHA256"
+            echo "actual=$CERT"
+            exit 1
+          fi
           "$BT/aapt2" dump badging "$APK" | head -6
 
       - name: Upload release APK

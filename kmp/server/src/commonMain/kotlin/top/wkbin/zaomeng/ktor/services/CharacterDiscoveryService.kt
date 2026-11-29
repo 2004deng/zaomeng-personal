@@ -31,7 +31,20 @@ class CharacterDiscoveryService(
         currentCoroutineContext().ensureActive()
         val raw = completion(discoveryMessages(request.novelName.trim(), excerpt))
         currentCoroutineContext().ensureActive()
-        val names = decodeNames(raw)
+        val decoded = try {
+            decodeNames(raw)
+        } catch (format: IllegalStateException) {
+            if (format.message?.contains("格式不正确") != true) throw format
+            // 不同 provider 对 response_format 的支持不一致。格式失败时明确重申契约再试一次，
+            // 而不是把一次包装差异直接变成用户可见的失败。
+            val retry = discoveryMessages(request.novelName.trim(), excerpt) + LlmClient.ChatMessage(
+                role = "user",
+                content = "上一次输出无法解析。请只输出一个 JSON 对象：{\"characters\":[\"人物1\",\"人物2\"]}，不要 Markdown、解释或额外字段。",
+            )
+            currentCoroutineContext().ensureActive()
+            decodeNames(completion(retry))
+        }
+        val names = decoded
             .asSequence()
             .filterNot { name -> name.any { it.code < 0x20 || it == '\u007f' || it == '\u2028' || it == '\u2029' } }
             .map(String::trim)
@@ -79,6 +92,7 @@ class CharacterDiscoveryService(
             val names = namesFromElement(element) ?: continue
             return names
         }
+        plainTextNames(text)?.let { return it }
         throw IllegalStateException("模型返回的人物列表格式不正确，请重试；需要 characters 字符串数组。")
     }
 
@@ -94,38 +108,82 @@ class CharacterDiscoveryService(
         return if (start >= 0 && end > start) text.substring(start, end + 1) else null
     }
 
-    /** 兼容模型常见偏差：JSON 围栏、前后解释、额外字段、顶层数组、人物对象数组。 */
-    private fun namesFromElement(element: JsonElement): List<String>? = when (element) {
+    /** 兼容模型常见偏差：JSON 围栏、前后解释、额外字段、顶层数组、人物对象数组、包装对象。 */
+    private fun namesFromElement(element: JsonElement, depth: Int = 2): List<String>? = when (element) {
         is JsonArray -> namesFromArray(element)
+            ?: if (depth > 0) {
+                element.firstNotNullOfOrNull { item -> namesFromElement(item, depth - 1) }
+            } else {
+                null
+            }
         is JsonObject -> {
             val container = listOf("characters", "names", "人物")
                 .firstNotNullOfOrNull { key -> element[key] }
-                ?: return null
-            when (container) {
-                is JsonArray -> namesFromArray(container)
-                is JsonObject -> {
-                    val nested = listOf("characters", "names", "人物")
-                        .firstNotNullOfOrNull { key -> container[key] }
-                    (nested as? JsonArray)?.let(::namesFromArray)
-                }
-                else -> null
+            if (container != null) {
+                namesFromElement(container, depth)
+            } else if (depth > 0) {
+                // 支持 {"result":{"characters":[...]}} 一类外层包装，但不把额外文字字段当人名。
+                element.values
+                    .asSequence()
+                    .filter { it is JsonObject || it is JsonArray }
+                    .firstNotNullOfOrNull { value -> namesFromElement(value, depth - 1) }
+            } else {
+                null
             }
         }
-        else -> null
+        is JsonPrimitive -> {
+            if (!element.isString) {
+                null
+            } else {
+                val content = element.content.trim()
+                if (content.startsWith("{") || content.startsWith("[")) {
+                    runCatching { json.parseToJsonElement(content) }.getOrNull()
+                        ?.let { namesFromElement(it, depth) }
+                } else {
+                    splitNames(content).takeIf { it.isNotEmpty() }
+                }
+            }
+        }
     }
 
     private fun namesFromArray(array: JsonArray): List<String>? {
-        val names = array.mapNotNull { item ->
+        val names = array.flatMap { item ->
             when (item) {
-                is JsonPrimitive -> item.takeIf(JsonPrimitive::isString)?.content
+                is JsonPrimitive -> if (item.isString) splitNames(item.content, allowLineBreaks = false) else emptyList()
                 is JsonObject -> listOf("name", "名称", "人物", "character")
                     .firstNotNullOfOrNull { key ->
                         (item[key] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
                     }
-                else -> null
+                    ?.let { splitNames(it, allowLineBreaks = false) }
+                    .orEmpty()
+                else -> emptyList()
             }
         }
         return if (array.isEmpty() || names.isNotEmpty()) names else null
+    }
+
+    private fun splitNames(value: String, allowLineBreaks: Boolean = true): List<String> {
+        val separator = if (allowLineBreaks) Regex("[、,，;；\\n]") else Regex("[、,，;；]")
+        return value
+            .split(separator)
+            .map(::trimName)
+            .filter { it.isNotEmpty() }
+    }
+
+    /** 只去掉普通空格和引号；保留 \r、\t、换行等控制字符，交给调用方过滤掉。 */
+    private fun trimName(value: String): String = value
+        .trim(' ', '\u3000')
+        .trim('"', '\'', '「', '」', '『', '』', '[', ']')
+        .trim(' ', '\u3000')
+
+    /** 最后的纯文本兜底：只接受 Markdown 列表，避免把解释性段落当成人名。 */
+    private fun plainTextNames(text: String): List<String>? {
+        val bullet = Regex("^([-*•]|\\d+[.、)])\\s+")
+        val items = text.lines()
+            .map(String::trim)
+            .filter { it.isNotEmpty() && bullet.containsMatchIn(it) }
+            .flatMap { line -> splitNames(line.replaceFirst(bullet, "")) }
+        return items.takeIf { it.isNotEmpty() && it.size <= MAX_CHARACTERS }
     }
 
     private companion object {

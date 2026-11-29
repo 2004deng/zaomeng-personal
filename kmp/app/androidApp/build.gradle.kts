@@ -68,6 +68,11 @@ android {
         }
         debug {
             // 个人自用只装一个包：debug 也使用同一个 applicationId，避免 .test 变体。
+            // 若本机有 personal-release keystore，debug 也用同一证书，确保它和 release/
+            // GitHub Actions 产物可以互相覆盖安装，而不是因 Android Debug 证书被拒绝。
+            if (signingPropertiesFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
         }
     }
