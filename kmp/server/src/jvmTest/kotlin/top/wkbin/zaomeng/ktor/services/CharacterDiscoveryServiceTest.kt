@@ -106,15 +106,10 @@ class CharacterDiscoveryServiceTest {
     fun `malformed or wrong shaped model replies fail without exposing raw output`() = runBlocking {
         val malformed = listOf(
             "not JSON private-text",
-            "[{\"characters\":[\"林晚\"]}]",
             "{\"characters\":\"林晚\"}",
             "{\"characters\":[1]}",
             "{\"characters\":[null]}",
-            "{\"characters\":[{\"name\":\"林晚\"}]}",
-            "{\"characters\":[\"林晚\"],\"reason\":\"private-text\"}",
             "{}",
-            "```json\n{\"characters\":[\"林晚\"]}\n```",
-            "解释：{\"characters\":[\"林晚\"]}",
         )
         for (raw in malformed) {
             val service = CharacterDiscoveryService { raw }
@@ -122,6 +117,23 @@ class CharacterDiscoveryServiceTest {
             assertTrue(error.message.orEmpty().contains("格式不正确"))
             assertTrue(!error.message.orEmpty().contains("private-text"))
             assertEquals(null, error.cause)
+        }
+    }
+
+    @Test
+    fun `common model wrappers and loose shapes are accepted`() = runBlocking {
+        val responses = listOf(
+            "```json\n{\"characters\":[\"林晚\",\"沈照\"]}\n```",
+            "解释：{\"characters\":[\"林晚\",\"沈照\"]}",
+            "{\"characters\":[\"林晚\",\"沈照\"],\"reason\":\"private-text\"}",
+            "{\"names\":[\"林晚\",\"沈照\"]}",
+            "{\"人物\":[\"林晚\",\"沈照\"]}",
+            "{\"characters\":[{\"name\":\"林晚\"},{\"name\":\"沈照\"}]}",
+            "[\"林晚\",\"沈照\"]",
+        )
+        for (raw in responses) {
+            val service = CharacterDiscoveryService { raw }
+            assertEquals(listOf("林晚", "沈照"), service.discover(request()).characters)
         }
     }
 

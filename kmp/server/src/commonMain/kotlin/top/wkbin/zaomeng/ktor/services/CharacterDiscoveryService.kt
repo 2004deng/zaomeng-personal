@@ -2,9 +2,9 @@ package top.wkbin.zaomeng.ktor.services
 
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -68,16 +68,64 @@ class CharacterDiscoveryService(
 
     private fun decodeNames(raw: String): List<String> {
         check(raw.length <= MAX_RESPONSE_CHARS) { "模型返回的人物列表过长，请重试。" }
-        val result = try {
-            json.parseToJsonElement(raw.trim()) as? JsonObject
-        } catch (_: SerializationException) {
-            null
+        val text = raw.trim().removePrefix("\uFEFF")
+        val candidates = buildList {
+            add(text)
+            extractJsonObject(text)?.let(::add)
+            extractJsonArray(text)?.let(::add)
+        }.distinct()
+        for (candidate in candidates) {
+            val element = runCatching { json.parseToJsonElement(candidate) }.getOrNull() ?: continue
+            val names = namesFromElement(element) ?: continue
+            return names
         }
-        val array = result?.get("characters") as? JsonArray
-        check(result?.keys == setOf("characters") && array != null && array.all { it is JsonPrimitive && it.isString }) {
-            "模型返回的人物列表格式不正确，请重试；需要 characters 字符串数组。"
+        throw IllegalStateException("模型返回的人物列表格式不正确，请重试；需要 characters 字符串数组。")
+    }
+
+    private fun extractJsonObject(text: String): String? {
+        val start = text.indexOf('{')
+        val end = text.lastIndexOf('}')
+        return if (start >= 0 && end > start) text.substring(start, end + 1) else null
+    }
+
+    private fun extractJsonArray(text: String): String? {
+        val start = text.indexOf('[')
+        val end = text.lastIndexOf(']')
+        return if (start >= 0 && end > start) text.substring(start, end + 1) else null
+    }
+
+    /** 兼容模型常见偏差：JSON 围栏、前后解释、额外字段、顶层数组、人物对象数组。 */
+    private fun namesFromElement(element: JsonElement): List<String>? = when (element) {
+        is JsonArray -> namesFromArray(element)
+        is JsonObject -> {
+            val container = listOf("characters", "names", "人物")
+                .firstNotNullOfOrNull { key -> element[key] }
+                ?: return null
+            when (container) {
+                is JsonArray -> namesFromArray(container)
+                is JsonObject -> {
+                    val nested = listOf("characters", "names", "人物")
+                        .firstNotNullOfOrNull { key -> container[key] }
+                    (nested as? JsonArray)?.let(::namesFromArray)
+                }
+                else -> null
+            }
         }
-        return array.map { (it as JsonPrimitive).content }
+        else -> null
+    }
+
+    private fun namesFromArray(array: JsonArray): List<String>? {
+        val names = array.mapNotNull { item ->
+            when (item) {
+                is JsonPrimitive -> item.takeIf(JsonPrimitive::isString)?.content
+                is JsonObject -> listOf("name", "名称", "人物", "character")
+                    .firstNotNullOfOrNull { key ->
+                        (item[key] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
+                    }
+                else -> null
+            }
+        }
+        return if (array.isEmpty() || names.isNotEmpty()) names else null
     }
 
     private companion object {
