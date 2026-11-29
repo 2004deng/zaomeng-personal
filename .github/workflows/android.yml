@@ -123,7 +123,7 @@ jobs:
           }
 
       - name: Upload diagnostic release APK
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: zaomeng-release-apk-diagnostic
@@ -155,7 +155,7 @@ jobs:
           BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
           APKSIGNER_OUT=$("$BT/apksigner" verify --print-certs "$APK" 2>&1 || true)
           printf '%s\n' "$APKSIGNER_OUT"
-          CERT=$(printf '%s\n' "$APKSIGNER_OUT" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1 | tr -d '\r')
+          CERT=$(printf '%s\n' "$APKSIGNER_OUT" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1 | tr -d '\r')
           KEYSTORE_CERT=$(keytool -list -v -keystore personal-release.jks -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" 2>/dev/null | sed -n 's/.*SHA256: //p' | head -1 | tr -d ':\r' | tr 'A-F' 'a-f')
           echo "cert_sha256=$CERT"
           echo "keystore_sha256=$KEYSTORE_CERT"
