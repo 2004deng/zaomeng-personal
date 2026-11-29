@@ -4,7 +4,8 @@ env:
   # 本地 personal-release.jks 的证书指纹。CI 签出的包必须和本地包一致，才能互相覆盖安装。
   EXPECTED_CERT_SHA256: f36ce6b8f2b8df4a5eed38c3cc1d78f420c266d2f5d10729f2cde137ad5608dc
 
-# push 到 main：先跑测试，通过后才构建并发布 APK；测试失败则不发布，apk-latest 保持上一个可用版本。
+# push 到 main：先跑测试，通过后才构建并发布 APK；测试失败则不发布。
+# 每个新 versionName 创建一个 v<versionName> Release；同一版本已存在时只保留 Actions 工件。
 # 手动触发时可勾选 skip_tests 跳过测试直接出包（紧急用）。
 on:
   push:
@@ -131,6 +132,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Verify APK signature and identity
+        id: apkmeta
         working-directory: kmp
         shell: bash
         env:
@@ -167,22 +169,55 @@ jobs:
             echo "keystore=$KEYSTORE_CERT"
             exit 1
           fi
-          "$BT/aapt2" dump badging "$APK" | head -6
+          BADGING=$("$BT/aapt2" dump badging "$APK")
+          printf '%s\n' "$BADGING" | head -6
+          VERSION_CODE=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)
+          VERSION_NAME=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -1)
+          if [ -z "$VERSION_CODE" ] || [ -z "$VERSION_NAME" ]; then
+            echo "::error::无法从 APK 读取 versionCode/versionName"
+            exit 1
+          fi
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_tag=v$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE version_name=$VERSION_NAME tag=v$VERSION_NAME"
 
       - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
-          name: zaomeng-release-apk
+          name: zaomeng-release-${{ steps.apkmeta.outputs.version_name }}
           path: kmp/app/androidApp/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
-      - name: Publish to release tag
+      - name: Check existing release tag
+        id: release_state
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ steps.apkmeta.outputs.version_name }}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::Release $TAG 已存在；本次只上传 Actions 工件，不覆盖已发布版本。"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "将创建新 Release：$TAG"
+          fi
+
+      - name: Publish versioned release
+        if: steps.release_state.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: apk-latest
-          name: 造梦 个人自用 APK（最新）
-          prerelease: true
+          tag_name: v${{ steps.apkmeta.outputs.version_name }}
+          name: 造梦 ${{ steps.apkmeta.outputs.version_name }}
+          prerelease: false
+          make_latest: true
           body: |
-            由 GitHub Actions 自动构建并签名。
-            包名 com.deng2004.zaomeng，签名固定（个人 keystore），可直接覆盖升级。
+            造梦个人自用 APK，versionCode ${{ steps.apkmeta.outputs.version_code }}。
+
+            由 GitHub Actions 构建并使用个人 keystore 签名。
+            证书 SHA-256：${{ env.EXPECTED_CERT_SHA256 }}
+            包名：com.deng2004.zaomeng
+
+            同签名、版本号不降低时可直接覆盖安装。
           files: kmp/app/androidApp/build/outputs/apk/release/*.apk

@@ -95,8 +95,13 @@
   也不要把 `REQUEST_INSTALL_PACKAGES` 加回 manifest。升级靠手动安装新 APK。
 - 出包前同步递增 `kmp/app/androidApp/build.gradle.kts` 的 `versionCode` 与 `versionName`，
   并同步 `kmp/ui/shared/src/commonMain/kotlin/top/wkbin/zaomeng/app/shared/AppMetadata.kt`。
+- 本地 debug/release 与 GitHub Actions release 必须使用同一证书；当前证书指纹为
+  `f36ce6b8f2b8df4a5eed38c3cc1d78f420c266d2f5d10729f2cde137ad5608dc`。
+  CI 会校验该指纹，不能只校验“APK 已签名”。
+- GitHub Actions 通过 `KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`
+  使用与本地相同的 keystore；CI 发布 `v<versionName>` Release，同一版本已存在时不重复覆盖。
 - 签名文件 `kmp/keystore.properties` 与 `*.jks` 已被 gitignore，绝不能提交；
-  换签名意味着无法覆盖安装，也不能读取旧数据。
+  换签名意味着无法覆盖安装，也不能读取旧数据。签名变更前必须说明旧包需要导出并卸载。
 
 ## 验证命令
 

@@ -14,7 +14,7 @@
 | `zaomeng-skill`、官网 `website/`、示例插件 | 有 | 已删除 |
 | 应用内更新 | 检查并下载作者 GitHub Release 的 APK | **已移除**（见下） |
 | 桌面 / iOS / Pages / 旧 Python CI | 有 | 已删除，只保留 Android CI |
-| 版本号 | `2.1.2` / code 11 | `2.1.4-personal` / code 15 |
+| 版本号 | `2.1.2` / code 11 | `2.1.5-personal` / code 16 |
 
 打包进 APK 的提示词资源在 `kmp/app/shared/src/commonMain/composeResources/files/prompts` 与
 `kmp/server/src/androidMain/assets`，两者仍需保持一致；仓库根的 `prompts/` 只是可编辑源目录。
@@ -43,10 +43,9 @@ export ANDROID_SDK_ROOT=/path/to/android-sdk
 # sdk.dir=/path/to/android-sdk
 ```
 
-## 签名（只做一次）
+## 签名与覆盖安装
 
-发布包必须用固定 keystore 签名，换签名会导致无法覆盖安装、也无法读取旧数据。
-仓库**不会**保存签名文件；请在 `kmp/` 下自建（两项都已 gitignore）：
+固定签名是覆盖安装的前提。仓库**不保存** keystore；请在 `kmp/` 下自建（两项都已 gitignore）：
 
 ```bash
 cd kmp
@@ -60,9 +59,24 @@ keyPassword=换成你的密码
 EOF
 ```
 
-`kmp/app/androidApp/build.gradle.kts` 检测到 `keystore.properties` 时才配置 release 签名；
-没有该文件时 `assembleRelease` 产出的是未签名包，无法安装。请把 `personal-release.jks` 和密码
-另外备份一份：丢了就无法再用新包覆盖安装。
+当前个人签名的证书 SHA-256：
+
+```text
+f36ce6b8f2b8df4a5eed38c3cc1d78f420c266d2f5d10729f2cde137ad5608dc
+```
+
+`kmp/app/androidApp/build.gradle.kts` 检测到 `keystore.properties` 时：
+
+- `release` 使用该 keystore 签名；
+- `debug` 也使用同一 keystore 签名，因此本地 debug、release 和 GitHub Actions 包可以互相覆盖。
+
+GitHub Actions 使用同名 secrets：`KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD`。
+CI 会校验证书指纹；secrets 与本地 keystore 不一致时直接失败，不会发布无法覆盖安装的包。
+
+> 不同证书签名的包不能互相覆盖。旧 GitHub 包（证书 `8fdcb3fd…`）或旧 debug 包（`b9cfad34…`）
+> 需要先导出书卷数据、卸载一次，再安装当前证书的新包；同证书之后的升级可直接覆盖。
+
+完整流程见 [docs/build-and-release.md](docs/build-and-release.md)。
 
 ## 构建 APK
 
@@ -72,14 +86,14 @@ cd kmp
 # 自用发布包（签名 + R8 压缩）
 ./gradlew :app:androidApp:assembleRelease
 
-# 调试包（applicationId 带 .test 后缀，可与正式包共存）
+# 调试包（同一个 applicationId，使用同一证书；可直接覆盖正式包）
 ./gradlew :app:androidApp:assembleDebug
 ```
 
 产物：
 
-- `kmp/app/androidApp/build/outputs/apk/release/androidApp-release.apk`（AGP 9 按模块名命名）
-- `kmp/app/androidApp/build/outputs/apk/debug/app-debug.apk`
+- `kmp/app/androidApp/build/outputs/apk/release/androidApp-release.apk`
+- `kmp/app/androidApp/build/outputs/apk/debug/androidApp-debug.apk`
 
 校验签名与内容：
 
@@ -106,10 +120,17 @@ JVM 目标只用于跑这些回归测试，不产出可分发产物。
 否则无法覆盖安装）和 `versionName`；`kmp/ui/shared/.../AppMetadata.kt` 的
 `VERSION_NAME`/`VERSION_CODE` 是「应用与支持」页展示用的副本，需同步修改。
 
+GitHub Actions 会从 APK 读取这两个值：
+
+- 新版本 → 创建 `v<versionName>` Release，例如 `v2.1.5-personal`；
+- 该 Release 已存在 → 只上传 Actions 工件，不重复覆盖已发布版本；
+- 同一提交的本地包和 CI 包版本号一致，证书一致，可以互相覆盖。
+
 ## 已知限制
 
 - 2.0.0 起与 1.5.0 及更早版本的数据不兼容；从旧版迁移要先在旧版导出书卷包（`.zaomeng-run.zip`）。
 - 换 applicationId 或签名等于换一个应用，旧数据不会跟随。
+- 旧 GitHub 包（`8fdcb3fd…`）或旧 debug 包（`b9cfad34…`）与当前证书不同，必须导出数据后卸载一次才能切到当前证书。
 - APK 未按 ABI 拆分，包含全部原生库；如需减小体积可自行加 `ndk.abiFilters`，但会放弃其它架构设备。
 - 上游工程质量守则仍在 `AGENTS.md`；其中与桌面/iOS/旧 Python 相关的条目已随代码删除同步更新。
 
