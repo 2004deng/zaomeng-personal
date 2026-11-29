@@ -125,6 +125,9 @@ jobs:
       - name: Verify APK signature and identity
         working-directory: kmp
         shell: bash
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           # AGP 9 的产物名是 <模块名>-release.apk（本仓库为 androidApp-release.apk），
           # 不再固定为 app-release.apk；这里按 glob 解析，避免改名一次就整条流水线失败。
@@ -143,12 +146,15 @@ jobs:
           fi
           BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
           "$BT/apksigner" verify --print-certs "$APK"
-          CERT=$("$BT/apksigner" verify --print-certs "$APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1)
+          CERT=$("$BT/apksigner" verify --print-certs "$APK" 2>&1 | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1 | tr -d '\r')
+          KEYSTORE_CERT=$(keytool -list -v -keystore personal-release.jks -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" 2>/dev/null | sed -n 's/.*SHA256: //p' | head -1 | tr -d ':\r' | tr 'A-F' 'a-f')
           echo "cert_sha256=$CERT"
-          if [ "$CERT" != "$EXPECTED_CERT_SHA256" ]; then
-            echo "::error::CI 签名证书与本地 personal-release.jks 不一致，产物无法覆盖安装。"
+          echo "keystore_sha256=$KEYSTORE_CERT"
+          if [ "$CERT" != "$EXPECTED_CERT_SHA256" ] || [ "$KEYSTORE_CERT" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::cert_mismatch apk=${CERT:-EMPTY} keystore=${KEYSTORE_CERT:-EMPTY} expected=$EXPECTED_CERT_SHA256"
             echo "expected=$EXPECTED_CERT_SHA256"
-            echo "actual=$CERT"
+            echo "apk=$CERT"
+            echo "keystore=$KEYSTORE_CERT"
             exit 1
           fi
           "$BT/aapt2" dump badging "$APK" | head -6
