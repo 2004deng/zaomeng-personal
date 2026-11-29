@@ -43,7 +43,7 @@ class ChatViewModel(
     private val sessions: SessionRepository,
     private val plugins: PluginRepository,
     private val cards: CardRepository,
-    preferencesRepository: AppPreferencesRepository,
+    private val preferencesRepository: AppPreferencesRepository,
     private val loadChatSession: LoadChatSessionUseCase,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(ChatUiState())
@@ -161,6 +161,14 @@ class ChatViewModel(
                     transcriptPageSize = INITIAL_TRANSCRIPT_PAGE,
                 )
                 val session = loaded.session
+                // 记录真正打开过的会话，供“恢复上次浏览位置”在下次启动时使用。
+                try {
+                    preferencesRepository.rememberSession(normalizedRunId, normalizedSessionId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // 偏好写入失败不应阻断聊天加载。
+                }
                 val plugins = loadChatPlugins()
                 updateLoadState(requestId, normalizedRunId, normalizedSessionId) {
                     it.copy(

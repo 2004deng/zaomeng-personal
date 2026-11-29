@@ -120,7 +120,7 @@ class RunManagementService(
             put("max_chars", maxChars)
             put("created_at", timestamp)
             put("updated_at", timestamp)
-            put("status", if (deferRun) "pending" else "running")
+            put("status", if (deferRun) "draft" else "running")
             put("progress", buildJsonObject {
                 put("stage", if (deferRun) "pending" else "starting")
                 put("percent", 0.0)
@@ -201,7 +201,9 @@ class RunManagementService(
 
         // 更新状态：在清单锁内基于最新内容写，避免覆盖同时推进的蒸馏进度。
         val updatedAt = nowIsoString()
-        storageService.updateRunManifest(runId) { manifest ->
+        // 返回停止后的完整清单：客户端按 RunManifestDto 解码并整体替换书卷，
+        // 只返回 run_id/status/updated_at 会把标题、人物、进度等字段重置成默认值。
+        val updated = storageService.updateRunManifest(runId) { manifest ->
             buildJsonObject {
                 manifest.forEach { (key, value) -> put(key, value) }
                 put("status", "stopped")
@@ -218,11 +220,7 @@ class RunManagementService(
 
         PlatformLog.d(TAG, "Stopped run: $runId")
 
-        return buildJsonObject {
-            put("run_id", runId)
-            put("status", "stopped")
-            put("updated_at", updatedAt)
-        }
+        return updated
     }
 
     /**

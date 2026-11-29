@@ -803,12 +803,30 @@ class DialogueService(
         }
     }
 
+    private fun derivedSessionExists(runId: String, sessionId: String): Boolean =
+        runCatching {
+            storageService.exists(storageService.getDialogueSessionManifestFile(runId, sessionId))
+        }.getOrDefault(false)
+
     private suspend fun drainDerivedOperations(runId: String, sessionId: String) {
         while (true) {
             currentCoroutineContext().ensureActive()
-            val operation = derivedStore.claimNext(runId, sessionId, randomUuid())
+            if (!derivedSessionExists(runId, sessionId)) return
+            val operation = try {
+                derivedStore.claimNext(runId, sessionId, randomUuid())
+            } catch (missing: NoSuchElementException) {
+                // 删除会话与后台 worker 竞争：manifest 已不存在时正常退出，不要污染其他任务。
+                if (!derivedSessionExists(runId, sessionId)) return
+                throw missing
+            }
             if (operation == null) {
-                val nextAttemptAt = derivedStore.listActive(runId, sessionId)
+                val active = try {
+                    derivedStore.listActive(runId, sessionId)
+                } catch (missing: NoSuchElementException) {
+                    if (!derivedSessionExists(runId, sessionId)) return
+                    throw missing
+                }
+                val nextAttemptAt = active
                     .filter { it.status != DerivedOperationStatus.RUNNING }
                     .mapNotNull { operation -> operation.nextAttemptAt.takeIf { time -> time > 0 } }
                     .minOrNull()
@@ -831,12 +849,22 @@ class DialogueService(
                 val effect = DerivedEffect.entries.firstOrNull {
                     operation.effects[it.name] in setOf(DerivedEffectStatus.PENDING, DerivedEffectStatus.RUNNING)
                 } ?: DerivedEffect.SESSION_STATE
-                derivedStore.failEffect(operation, effect, error)
+                // 会话可能刚被删除/取消，失败回执本身也会失败；不能让它把异常抛回后台任务。
+                runCatching { derivedStore.failEffect(operation, effect, error) }
+                    .onFailure { failure ->
+                        PlatformLog.w(
+                            TAG,
+                            "记录派生失败回执失败: ${failure.message?.take(200)}",
+                        )
+                    }
             }
+            val status = runCatching {
+                derivedStore.listAll(runId, sessionId)
+                    .firstOrNull { it.operationId == operation.operationId }?.status
+            }.getOrNull()
             PlatformLog.d(
                 TAG,
-                "Derived operation ${operation.operationId} finished with ${derivedStore.listAll(runId, sessionId)
-                    .firstOrNull { it.operationId == operation.operationId }?.status}: " +
+                "Derived operation ${operation.operationId} finished with $status: " +
                     "elapsed_ms=${nowEpochMillis() - startedAt}",
             )
         }

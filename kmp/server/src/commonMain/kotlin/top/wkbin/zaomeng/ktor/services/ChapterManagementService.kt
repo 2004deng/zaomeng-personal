@@ -419,6 +419,8 @@ class ChapterManagementService(
         val updated = buildJsonObject {
             chapter.forEach { (key, value) -> put(key, value) }
             put("last_session_id", sessionId)
+            // 新会话的 transcript 从 0 开始；沿用旧会话的收录游标会让新会话前 N 条被 drop。
+            put("synced_transcript_count", 0)
             put("updated_at", nowIsoString())
         }
         val updatedChapters = chapters.toMutableList().apply {

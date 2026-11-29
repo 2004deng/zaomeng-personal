@@ -72,7 +72,7 @@ val modelCatalogs = listOf(
         ),
     ),
     ModelCatalog(
-        "anthropic", "Anthropic", "anthropic", "",
+        "anthropic", "Anthropic 兼容网关", "anthropic", "",
         listOf(
             ModelChoice("claude-sonnet-4-20250514", "Claude Sonnet"),
             ModelChoice("claude-3-7-sonnet-20250219", "Claude 3.7 Sonnet")
@@ -213,6 +213,7 @@ class SettingsViewModel(
 
     fun save() {
         val current = state.value
+        val previousProfile = current.profiles.firstOrNull { it.profileId == current.selectedProfileId }
         if (current.profileName.isBlank()) {
             mutableState.update { it.copy(error = "请填写配置名称。", message = "") }
             return
@@ -238,7 +239,11 @@ class SettingsViewModel(
                     model = current.model.trim(),
                     baseUrl = current.baseUrl.trim(),
                     apiKey = current.apiKey.trim(),
-                    maxTokens = 0,
+                    maxTokens = previousProfile?.maxTokens ?: 0,
+                    reasoningEffort = previousProfile?.reasoningEffort ?: "off",
+                    tokenParameter = previousProfile?.tokenParameter ?: "auto",
+                    responseFormatMode = previousProfile?.responseFormatMode ?: "auto",
+                    requestTimeoutSeconds = previousProfile?.requestTimeoutSeconds,
                     profileId = current.selectedProfileId,
                     profileName = current.profileName.trim(),
                     createProfile = current.creatingProfile,
@@ -255,6 +260,7 @@ class SettingsViewModel(
         }
         viewModelScope.launch {
             mutableState.update { it.copy(testing = true, error = "", message = "") }
+            val previousProfile = current.profiles.firstOrNull { it.profileId == current.selectedProfileId }
             try {
                 val tested = modelSettings.testModelSettings(
                     TestModelSettingsRequest(
@@ -262,7 +268,11 @@ class SettingsViewModel(
                         model = current.model.trim(),
                         baseUrl = current.baseUrl.trim(),
                         apiKey = current.apiKey.trim(),
-                        maxTokens = 0,
+                        maxTokens = previousProfile?.maxTokens ?: 0,
+                        reasoningEffort = previousProfile?.reasoningEffort ?: "off",
+                        tokenParameter = previousProfile?.tokenParameter ?: "auto",
+                        responseFormatMode = previousProfile?.responseFormatMode ?: "auto",
+                        requestTimeoutSeconds = previousProfile?.requestTimeoutSeconds,
                         profileId = current.selectedProfileId,
                     ),
                 )

@@ -95,7 +95,7 @@ class RelationsService(private val storage: StorageService) {
     ): JsonObject {
         val manifest = storage.readRunManifest(runId) ?: throw NoSuchElementException("Run not found: $runId")
         val file = resolveRelationsFile(runId, manifest) ?: throw NoSuchElementException("关系图谱不存在，请先导入或生成人物关系。")
-        return storage.updateText(file) { text ->
+        storage.updateText(file) { text ->
             val payload = parsePayload(text) ?: throw IllegalStateException("关系图谱解析失败。")
             val relations = (payload["relations"]?.jsonObject ?: JsonObject(emptyMap())).toMutableMap()
             val existing = relations[pairKey]?.jsonObject
@@ -123,6 +123,9 @@ class RelationsService(private val storage: StorageService) {
             }
             encodePayload(updatedPayload) to updatedPayload
         } ?: throw NoSuchElementException("关系图谱不存在，请先导入或生成人物关系。")
+        // PATCH 必须返回与 GET 相同的视图（items/relation_count），否则客户端按
+        // RelationDetailsDto 解码会得到空列表，保存成功后整页关系消失。
+        return list(runId)
     }
 
     /** 从关系文件中移除包含指定人物的关系对，返回新的关系图元数据；无关系文件或无匹配时返回 null。 */

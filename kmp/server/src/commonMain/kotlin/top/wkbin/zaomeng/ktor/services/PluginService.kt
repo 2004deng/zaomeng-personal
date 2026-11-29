@@ -206,10 +206,7 @@ class PluginService(
         }
         if (value) enabled += normalized else enabled -= normalized
         if (!value) clearSessionEnhancers(normalized)
-        storage.mkdirs(root)
-        storage.writeTextAtomically(stateFile, json.encodeToString(JsonObject.serializer(), buildJsonObject {
-            put("enabled", buildJsonArray { enabled.sorted().forEach { add(JsonPrimitive(it)) } })
-        }))
+        writeEnabledState(enabled)
         // 返回完整插件对象（App 端用它整体替换列表项，缺字段会导致名称/来源丢失）
         return itemFor(normalized, enabled)
             ?: throw NoSuchElementException("Plugin not found: $normalized")
@@ -458,20 +455,37 @@ class PluginService(
 
     private fun readEnabled(): Set<String> {
         if (!storage.isFile(stateFile)) return emptySet()
-        val parsed = try {
-            val value = json.parseToJsonElement(storage.readText(stateFile)).jsonObject["enabled"]?.jsonArray
-            value?.mapNotNull { it.jsonPrimitive.contentOrNull }?.toSet() ?: emptySet()
-        } catch (_: Exception) { emptySet() }
-        // 自愈旧版本“启用单个插件导致默认插件全部关闭”的损坏状态：
-        // 集合非空但一个默认插件都不在时，把默认插件合并回来。
+        val state = try {
+            json.parseToJsonElement(storage.readText(stateFile)).jsonObject
+        } catch (_: Exception) {
+            return emptySet()
+        }
+        val parsed = state["enabled"]?.jsonArray
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+            ?.toSet()
+            .orEmpty()
+        // 新版状态文件带 version。只有旧版无版本的损坏文件才做一次性自愈；
+        // 否则用户"只保留非默认插件、关闭所有默认插件"的合法选择会在每次读取时被回滚。
+        if (state["version"]?.jsonPrimitive?.intOrNull != null) return parsed
         val hasAnyDefault = parsed.any { id ->
             builtins.any { it.manifest.id == id && it.manifest.defaultEnabled }
         }
-        return if (parsed.isNotEmpty() && !hasAnyDefault) {
+        val repaired = if (parsed.isNotEmpty() && !hasAnyDefault) {
             parsed + builtins.filter { it.manifest.defaultEnabled }.map { it.manifest.id }
         } else {
             parsed
         }
+        runCatching { writeEnabledState(repaired) }
+            .onFailure { PlatformLog.w(TAG, "Failed to migrate plugin enabled state: ${it.message}") }
+        return repaired
+    }
+
+    private fun writeEnabledState(enabled: Set<String>) {
+        storage.mkdirs(root)
+        storage.writeTextAtomically(stateFile, json.encodeToString(JsonObject.serializer(), buildJsonObject {
+            put("version", ENABLED_STATE_VERSION)
+            put("enabled", buildJsonArray { enabled.sorted().forEach { add(JsonPrimitive(it)) } })
+        }))
     }
 
     private fun clearSessionEnhancers(pluginId: String) {
@@ -560,6 +574,8 @@ class PluginService(
     }
 
     private companion object {
+        const val TAG = "PluginService"
+        const val ENABLED_STATE_VERSION = 2
         private val DATA_LIFECYCLE_LOCKS = HashMap<String, SimpleLock>()
         private val DATA_LIFECYCLE_LOCKS_GUARD = SimpleLock()
         const val PLUGIN_DATA_FORMAT = "zaomeng-plugin-data-v1"

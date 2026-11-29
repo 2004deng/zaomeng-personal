@@ -568,6 +568,7 @@ private fun statusLabel(status: String): String = when (status) {
     "ready" -> "可使用"
     "running" -> "蒸馏中"
     "draft" -> "待蒸馏"
+    "pending" -> "待蒸馏"
     "failed" -> "失败"
     "stopped" -> "已停止"
     else -> status.ifBlank { "未知" }
@@ -577,6 +578,7 @@ private fun statusDescription(status: String): String = when (status) {
     "ready" -> "人物资料已经可以校对，也可以开始新的会话。"
     "running" -> "人物和关系正在这台手机上逐步整理。"
     "draft" -> "正文已经导入，可以打开书卷开始蒸馏。"
+    "pending" -> "正文已经导入，可以打开书卷开始蒸馏。"
     "failed" -> "这次处理没有完成，可以打开书卷查看详情。"
     "stopped" -> "蒸馏已经停止，已有结果仍会保留。"
     else -> "打开书卷查看当前状态。"

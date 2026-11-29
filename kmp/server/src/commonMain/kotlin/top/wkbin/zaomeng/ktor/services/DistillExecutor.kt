@@ -648,11 +648,26 @@ class DistillExecutor(
         val relationsDir = runDir / "artifacts/relations"
         storage.mkdirs(relationsDir)
         val relationsFile = relationsDir / "${PathSafety.sanitizePathComponent(novelId, "novelId")}.relations.md"
-        val relationsPayload = parseRelationsMarkdown(markdown, novelId)
+        val generated = parseRelationsMarkdown(markdown, novelId)
+        val generatedRelations = (generated["relations"] as? Map<*, *>)
+            ?.entries
+            ?.associate { it.key.toString() to it.value }
+            ?: emptyMap()
+        if (generatedRelations.isEmpty()) {
+            throw IllegalArgumentException("人物关系图谱结果为空，已保留旧关系图。")
+        }
+        // 继续蒸馏可能只选部分人物。不能拿本轮名单生成的新图整份覆盖旧图：
+        // 与本轮人物无关的 pair 和用户手工校对内容必须保留，只替换本轮涉及的 pair。
+        val oldRelations = readRelationsFromFile(relationsFile)
+        val mergedRelations = mergeRelationGraphs(oldRelations, generatedRelations, characters)
+        val relationsPayload = linkedMapOf<String, Any?>(
+            "novel_id" to novelId,
+            "relations" to mergedRelations,
+        )
         val frontmatter = dumpYaml(relationsPayload).trimEnd()
         storage.writeTextAtomically(relationsFile, "---\n$frontmatter\n---\n# RELATION_GRAPH\n")
 
-        val relationCount = ((relationsPayload["relations"] as? Map<*, *>) ?: emptyMap<Any?, Any?>()).size
+        val relationCount = mergedRelations.size
         patchManifest(runId) { current ->
             val artifactIndex = (current["artifact_index"]?.jsonObject ?: JsonObject(emptyMap())).let { old ->
                 buildJsonObject {
@@ -987,6 +1002,37 @@ class DistillExecutor(
             "novel_id" to novelId,
             "relations" to relations,
         )
+    }
+
+    /** 读取已落盘关系图；格式损坏时抛错而不是当成空图，避免下一次写入抹掉旧数据。 */
+    private fun readRelationsFromFile(file: Path): Map<String, Any?> {
+        if (!storage.isFile(file)) return emptyMap()
+        val front = extractFrontMatter(storage.readText(file))
+            ?: throw IllegalArgumentException("旧关系图文件缺少 frontmatter，已停止覆盖。")
+        val parsed = parseYaml(front)
+            ?: throw IllegalArgumentException("旧关系图文件解析失败，已停止覆盖。")
+        val relations = parsed["relations"] as? Map<*, *> ?: return emptyMap()
+        return relations.entries.associate { (key, value) -> key.toString() to value }
+    }
+
+    /**
+     * 只重新生成本轮所选人物涉及的 pair；与本轮无关的旧关系（包括手工校对）原样保留。
+     * 本轮生成里没有的旧 pair 视为已过期，不强行保留。
+     */
+    private fun mergeRelationGraphs(
+        oldRelations: Map<String, Any?>,
+        generatedRelations: Map<String, Any?>,
+        characters: List<String>,
+    ): Map<String, Any?> {
+        val selected = characters.map(String::trim).filter(String::isNotEmpty).toSet()
+        val merged = linkedMapOf<String, Any?>()
+        oldRelations.forEach { (pairKey, payload) ->
+            val pairCharacters = pairKey.split("_").map(String::trim).filter(String::isNotEmpty)
+            val touchesSelected = pairCharacters.any { it in selected }
+            if (!touchesSelected) merged[pairKey] = payload
+        }
+        generatedRelations.forEach { (pairKey, payload) -> merged[pairKey] = payload }
+        return merged
     }
 
     private fun payloadToJson(payload: DistillPayload): JsonObject = buildJsonObject {
@@ -1343,6 +1389,17 @@ class DistillExecutor(
             return
         }
         val now = nowIsoString()
+        val allFailed = completed.isEmpty() && planned.isNotEmpty()
+        val finalStatus = if (allFailed) "failed" else "ready"
+        val finalSuccess = !allFailed
+        val finalStage = if (allFailed) "failed" else "completed"
+        val summaryText = when {
+            allFailed -> "失败"
+            failed.isNotEmpty() -> "部分完成"
+            else -> "可使用"
+        }
+        val capabilityStatus = if (allFailed) "failed" else "complete"
+        val capabilitySuccess = !allFailed
         val elapsedSeconds = runCatching {
             maxOf(0.0, (Instant.parse(now) - Instant.parse(startedAt)).inWholeMilliseconds / 1000.0)
         }.getOrDefault(0.0)
@@ -1350,11 +1407,12 @@ class DistillExecutor(
             storage.updateRunManifest(runId) { manifest ->
                 val refreshed = refreshArtifactIndex(runId, manifest)
                 val graphStatus = manifest["progress"]?.jsonObject?.get("graph_status")?.jsonPrimitive?.contentOrNull ?: "complete"
+                val reportedGraphStatus = if (allFailed) "failed" else graphStatus
                 buildJsonObject {
             refreshed.forEach { (k, v) -> if (k !in setOf("status", "success", "progress", "summary", "updated_at", "timing", "capabilities", "quality", "events", "artifact_index")) put(k, v) }
             put("artifact_index", refreshed["artifact_index"] ?: manifest["artifact_index"] ?: JsonObject(emptyMap()))
-            put("status", "ready")
-            put("success", true)
+            put("status", finalStatus)
+            put("success", finalSuccess)
             put("updated_at", now)
             put("timing", buildJsonObject {
                 put("started_at", startedAt)
@@ -1364,46 +1422,51 @@ class DistillExecutor(
             })
             put("progress", buildJsonObject {
                 (manifest["progress"]?.jsonObject ?: JsonObject(emptyMap())).forEach { (k, v) -> put(k, v) }
-                put("stage", "completed")
-                put("message", "蒸馏完成：${completed.size} 名人物${if (failed.isNotEmpty()) "，${failed.size} 名失败" else ""}。")
+                put("stage", finalStage)
+                put("message", if (allFailed) {
+                    "蒸馏失败：${failed.size} 名人物均未生成。"
+                } else {
+                    "蒸馏完成：${completed.size} 名人物${if (failed.isNotEmpty()) "，${failed.size} 名失败" else ""}。"
+                })
                 put("current_character", "")
                 put("completed_count", completed.size)
                 put("total_characters", planned.size)
                 put("completed_characters", buildJsonArray { completed.forEach { add(JsonPrimitive(it)) } })
-                if (failed.isNotEmpty()) put("failed_characters", buildJsonArray { failed.forEach { add(JsonPrimitive(it)) } })
-                put("graph_status", graphStatus)
+                put("failed_characters", buildJsonArray { failed.forEach { add(JsonPrimitive(it)) } })
+                put("graph_status", reportedGraphStatus)
                 put("updated_at", now)
             })
             put("summary", buildJsonObject {
                 put("characters_total", planned.size)
                 put("characters_completed", completed.size)
-                put("graph_status", graphStatus)
-                put("status_text", if (failed.isNotEmpty()) "部分完成" else "可使用")
+                put("graph_status", reportedGraphStatus)
+                put("status_text", summaryText)
             })
             put("capabilities", buildJsonObject {
                 put("distill", buildJsonObject {
-                    put("status", "complete")
-                    put("success", true)
+                    put("status", capabilityStatus)
+                    put("success", capabilitySuccess)
                     put("updated_at", now)
-                    put("message", "canonical profiles generated")
+                    put("message", if (allFailed) "canonical profiles generation failed" else "canonical profiles generated")
                 })
                 put("materialize", buildJsonObject {
-                    put("status", "complete")
-                    put("success", true)
+                    put("status", capabilityStatus)
+                    put("success", capabilitySuccess)
                     put("updated_at", now)
-                    put("message", "persona bundle written")
+                    put("message", if (allFailed) "persona bundle not written" else "persona bundle written")
                 })
                 put("export_graph", buildJsonObject {
-                    put("status", if (graphStatus == "complete") "complete" else "failed")
-                    put("success", graphStatus == "complete")
+                    val graphComplete = !allFailed && graphStatus == "complete"
+                    put("status", if (graphComplete) "complete" else "failed")
+                    put("success", graphComplete)
                     put("updated_at", now)
-                    put("message", if (graphStatus == "complete") "relation graph exported" else "relation graph failed")
+                    put("message", if (graphComplete) "relation graph exported" else "relation graph failed")
                 })
                 put("verify_workflow", buildJsonObject {
-                    put("status", "complete")
-                    put("success", true)
+                    put("status", capabilityStatus)
+                    put("success", capabilitySuccess)
                     put("updated_at", now)
-                    put("message", "automatic workflow finished")
+                    put("message", if (allFailed) "automatic workflow failed" else "automatic workflow finished")
                 })
             })
             put("quality", buildJsonObject {
@@ -1429,9 +1492,13 @@ class DistillExecutor(
             put("events", buildJsonArray {
                 (manifest["events"]?.jsonArray ?: JsonArray(emptyList())).forEach(::add)
                 add(buildJsonObject {
-                    put("stage", "workflow_complete")
-                    put("status", "complete")
-                    put("message", "本次整理耗时 ${formatElapsedText(elapsedSeconds)}")
+                    put("stage", if (allFailed) "workflow_failed" else "workflow_complete")
+                    put("status", if (allFailed) "failed" else "complete")
+                    put("message", if (allFailed) {
+                        "本次整理失败：${failed.size} 名人物均未生成（耗时 ${formatElapsedText(elapsedSeconds)}）"
+                    } else {
+                        "本次整理耗时 ${formatElapsedText(elapsedSeconds)}"
+                    })
                     put("character", "")
                     put("capability", "verify_workflow")
                     put("timestamp", now)

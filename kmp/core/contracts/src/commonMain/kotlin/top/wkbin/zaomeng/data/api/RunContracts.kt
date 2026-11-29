@@ -49,7 +49,7 @@ data class RunManifestDto(
             ?: novelName.ifBlank { novelId.ifBlank { runId } }
 
     val isTerminal: Boolean
-        get() = status in setOf("ready", "failed", "stopped", "draft")
+        get() = status in setOf("ready", "failed", "stopped", "draft", "pending")
 
     val isInterrupted: Boolean
         get() = status == "stopped" &&

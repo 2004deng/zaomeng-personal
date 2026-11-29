@@ -103,6 +103,12 @@ class LlmClient(
             ) "max_completion_tokens" else "max_tokens"
         }
 
+        /** 模型档案里的“最大输出 Token”是硬上限；0/空表示不额外限制。 */
+        fun resolveRequestMaxTokens(profile: Map<String, String>, requested: Int?): Int? {
+            val configured = profile["max_tokens"]?.toIntOrNull()?.takeIf { it > 0 } ?: return requested
+            return if (requested == null) configured else minOf(requested, configured)
+        }
+
         internal fun streamUsageOptions(profile: Map<String, String>): StreamOptions? {
             val provider = profile["provider"]?.trim()?.lowercase().orEmpty()
             val baseUrl = profile["base_url"]?.trim()?.lowercase().orEmpty()
@@ -299,7 +305,27 @@ class LlmClient(
                 ?: return emptyMap()
             val provider = profile.provider.orEmpty()
             val model = profile.model.orEmpty()
-            val baseUrl = profile.baseUrl?.ifBlank { null } ?: "https://api.openai.com/v1"
+            if (
+                provider.trim().equals("anthropic", ignoreCase = true) &&
+                (profile.baseUrl.isNullOrBlank() || "api.anthropic.com" in profile.baseUrl.orEmpty())
+            ) {
+                PlatformLog.e(TAG, "Anthropic native endpoint is not supported; configure an OpenAI-compatible gateway")
+                return emptyMap()
+            }
+            val rawBaseUrl = profile.baseUrl?.ifBlank { null }
+                ?: if (provider.trim().equals("ollama", ignoreCase = true)) {
+                    "http://127.0.0.1:11434/v1"
+                } else {
+                    "https://api.openai.com/v1"
+                }
+            // Ollama 的 OpenAI 兼容接口在 /v1 下；用户填 http://host:11434 时自动补 /v1。
+            val isOllama = provider.trim().equals("ollama", ignoreCase = true)
+            val baseUrl = if (isOllama) {
+                val trimmed = rawBaseUrl.trimEnd('/')
+                if (trimmed.endsWith("/v1")) trimmed else "$trimmed/v1"
+            } else {
+                rawBaseUrl
+            }
             val profileId = profile.profileId.orEmpty()
 
             mapOf(
@@ -309,6 +335,8 @@ class LlmClient(
                 "profile_id" to profileId,
                 "reasoning_effort" to (profile.reasoningEffort ?: "off"),
                 "token_parameter" to (profile.tokenParameter ?: "auto"),
+                // 0 表示不限制；>0 时作为所有请求的硬上限。
+                "max_tokens" to (profile.maxTokens?.takeIf { it > 0 }?.toString() ?: ""),
                 "request_timeout_seconds" to profile.requestTimeoutSeconds?.toString().orEmpty(),
                 "response_format_mode" to (profile.responseFormatMode ?: "auto")
             )
@@ -318,13 +346,27 @@ class LlmClient(
         }
     }
 
-    /** 当前模型是否已配置（有激活 profile 的 model 且已存 API key）。 */
+    /** 当前模型是否已配置：有 model；需要鉴权的服务还要有 API key（Ollama 允许无钥）。 */
     fun isConfigured(): Boolean {
         val profile = getActiveProfile()
         if (profile["model"]?.trim().isNullOrEmpty()) return false
+        if (profile["provider"]?.trim()?.equals("ollama", ignoreCase = true) == true) return true
         val profileId = profile["profile_id"].orEmpty()
         return runCatching { modelApiKeyService.getApiKey(profileId) }.getOrNull()?.isNotBlank() == true
     }
+
+    /** Ollama 本地服务通常不校验鉴权；其余 provider 缺密钥时直接给出可读错误。 */
+    private fun apiKeyForProfile(profile: Map<String, String>, profileId: String): String {
+        val key = runCatching { modelApiKeyService.getApiKey(profileId) }.getOrNull().orEmpty()
+        val keyOptional = profile["provider"]?.trim()?.equals("ollama", ignoreCase = true) == true
+        if (key.isBlank() && !keyOptional) {
+            throw IllegalStateException("No API key configured for profile: $profileId")
+        }
+        return key
+    }
+
+    private fun authHeaders(apiKey: String): Map<String, String> =
+        if (apiKey.isBlank()) emptyMap() else mapOf("Authorization" to "Bearer $apiKey")
 
     /**
      * Make a chat completion request (non-streaming).
@@ -350,17 +392,17 @@ class LlmClient(
         val baseUrl = profile["base_url"] ?: "https://api.openai.com/v1"
         val profileId = profile["profile_id"] ?: "default"
 
-        val apiKey = modelApiKeyService.getApiKey(profileId)
-            ?: throw IllegalStateException("No API key configured for profile: $profileId")
+        val apiKey = apiKeyForProfile(profile, profileId)
 
         val (thinking, reasoningEffort) = resolveReasoningParams(profile)
         val tokenParameter = resolveTokenParameter(profile, resolvedModel)
+        val effectiveMaxTokens = resolveRequestMaxTokens(profile, maxTokens)
         val request = ChatCompletionRequest(
             model = resolvedModel,
             messages = messages,
             temperature = temperature ?: DEFAULT_TEMPERATURE,
-            max_tokens = maxTokens.takeIf { tokenParameter == "max_tokens" },
-            maxCompletionTokens = maxTokens.takeIf { tokenParameter == "max_completion_tokens" },
+            max_tokens = effectiveMaxTokens.takeIf { tokenParameter == "max_tokens" },
+            maxCompletionTokens = effectiveMaxTokens.takeIf { tokenParameter == "max_completion_tokens" },
             stream = false,
             thinking = thinking,
             reasoningEffort = reasoningEffort,
@@ -382,7 +424,7 @@ class LlmClient(
                     socketTimeoutMillis = timeoutMillis
                 }
                 contentType(ContentType.Application.Json)
-                header("Authorization", "Bearer $apiKey")
+                if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey")
                 setBody(request)
             }
 
@@ -472,14 +514,14 @@ class LlmClient(
         model: String,
         tokenParameter: String = "auto",
     ): Result<Unit> {
-        if (baseUrl.isBlank() || apiKey.isBlank() || model.isBlank()) {
-            return Result.failure(IllegalArgumentException("baseUrl, apiKey and model are required"))
+        if (baseUrl.isBlank() || model.isBlank()) {
+            return Result.failure(IllegalArgumentException("baseUrl and model are required"))
         }
         return runCatching {
             val resolvedTokenParameter = resolveTokenParameter(mapOf("token_parameter" to tokenParameter), model)
             val response = httpClient.post("${baseUrl.trimEnd('/')}/chat/completions") {
                 contentType(ContentType.Application.Json)
-                header("Authorization", "Bearer $apiKey")
+                if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey")
                 setBody(ChatCompletionRequest(
                     model = model,
                     messages = listOf(ChatMessage("user", "Reply with OK.")),
@@ -509,8 +551,8 @@ class LlmClient(
         tokenParameter: String = "auto",
         configuredMaxTokens: Int = 0,
     ): ModelCapabilityReportDto {
-        require(baseUrl.isNotBlank() && apiKey.isNotBlank() && model.isNotBlank()) {
-            "baseUrl, apiKey and model are required"
+        require(baseUrl.isNotBlank() && model.isNotBlank()) {
+            "baseUrl and model are required"
         }
         val endpoint = "${baseUrl.trimEnd('/')}/chat/completions"
         val warnings = mutableListOf<String>()
@@ -549,7 +591,7 @@ class LlmClient(
         runCatching {
             withStreamingHttpPost(
                 url = endpoint,
-                headers = mapOf("Authorization" to "Bearer $apiKey"),
+                headers = authHeaders(apiKey),
                 body = json.encodeToString(ChatCompletionRequest.serializer(), streamRequest),
             ) { response ->
                 if (response.statusCode !in 200..299) {
@@ -702,7 +744,7 @@ class LlmClient(
     ): Pair<Boolean, String> = runCatching {
         val response = httpClient.post(endpoint) {
             contentType(ContentType.Application.Json)
-            header("Authorization", "Bearer $apiKey")
+            if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey")
             setBody(request)
         }
         val body = response.bodyAsText()
@@ -766,17 +808,17 @@ class LlmClient(
         val baseUrl = profile["base_url"] ?: "https://api.openai.com/v1"
         val profileId = profile["profile_id"] ?: "default"
 
-        val apiKey = modelApiKeyService.getApiKey(profileId)
-            ?: throw IllegalStateException("No API key configured for profile: $profileId")
+        val apiKey = apiKeyForProfile(profile, profileId)
 
         val (thinking, reasoningEffort) = resolveReasoningParams(profile)
         val tokenParameter = resolveTokenParameter(profile, resolvedModel)
+        val effectiveMaxTokens = resolveRequestMaxTokens(profile, maxTokens)
         val request = ChatCompletionRequest(
             model = resolvedModel,
             messages = messages,
             temperature = temperature ?: DEFAULT_TEMPERATURE,
-            max_tokens = maxTokens.takeIf { tokenParameter == "max_tokens" },
-            maxCompletionTokens = maxTokens.takeIf { tokenParameter == "max_completion_tokens" },
+            max_tokens = effectiveMaxTokens.takeIf { tokenParameter == "max_tokens" },
+            maxCompletionTokens = effectiveMaxTokens.takeIf { tokenParameter == "max_completion_tokens" },
             stream = true,
             streamOptions = streamUsageOptions(profile),
             thinking = thinking,
@@ -792,7 +834,7 @@ class LlmClient(
         try {
             return withStreamingHttpPost(
             url = "$baseUrl/chat/completions",
-            headers = mapOf("Authorization" to "Bearer $apiKey"),
+            headers = authHeaders(apiKey),
             body = json.encodeToString(ChatCompletionRequest.serializer(), request),
         ) { response ->
             if (response.statusCode !in 200..299) {
@@ -870,17 +912,17 @@ class LlmClient(
         val baseUrl = profile["base_url"] ?: "https://api.openai.com/v1"
         val profileId = profile["profile_id"] ?: "default"
 
-        val apiKey = modelApiKeyService.getApiKey(profileId)
-            ?: throw IllegalStateException("No API key configured for profile: $profileId")
+        val apiKey = apiKeyForProfile(profile, profileId)
 
         val (thinking, reasoningEffort) = resolveReasoningParams(profile)
         val tokenParameter = resolveTokenParameter(profile, resolvedModel)
+        val effectiveMaxTokens = resolveRequestMaxTokens(profile, maxTokens)
         val request = ChatCompletionRequest(
             model = resolvedModel,
             messages = messages,
             temperature = temperature ?: DEFAULT_TEMPERATURE,
-            max_tokens = maxTokens.takeIf { tokenParameter == "max_tokens" },
-            maxCompletionTokens = maxTokens.takeIf { tokenParameter == "max_completion_tokens" },
+            max_tokens = effectiveMaxTokens.takeIf { tokenParameter == "max_tokens" },
+            maxCompletionTokens = effectiveMaxTokens.takeIf { tokenParameter == "max_completion_tokens" },
             stream = true,
             streamOptions = streamUsageOptions(profile),
             thinking = thinking,
@@ -896,7 +938,7 @@ class LlmClient(
         try {
             withStreamingHttpPost(
             url = "$baseUrl/chat/completions",
-            headers = mapOf("Authorization" to "Bearer $apiKey"),
+            headers = authHeaders(apiKey),
             body = json.encodeToString(ChatCompletionRequest.serializer(), request),
         ) { response ->
             if (response.statusCode !in 200..299) {

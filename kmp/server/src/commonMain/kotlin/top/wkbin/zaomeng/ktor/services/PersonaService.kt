@@ -279,7 +279,42 @@ class PersonaService(
         val frontmatter = dumpYaml(profile).trimEnd()
         storage.writeTextAtomically(editable, "---\n$frontmatter\n---\n\n$existingBody")
         reconcileRepairArtifacts(requireNotNull(source.parent), fields)
+        appendPersonaReviewEvent(runId, character, fields)
         return getReview(runId, character)
+    }
+
+    /**
+     * “本次校对备注”不是人物字段，原先随 payload 传入后被静默丢弃。
+     * 这里把它作为独立的人工校对事件落盘，保留来源、时间与本次改动字段，便于审计/导出。
+     */
+    private fun appendPersonaReviewEvent(runId: String, character: String, fields: Map<String, String>) {
+        val note = fields["review_note"]?.trim().orEmpty()
+        if (note.isEmpty()) return
+        val eventFile = storage.getRunDirectory(runId) / "artifacts/persona-review-events.json"
+        val existing = if (storage.isFile(eventFile)) {
+            runCatching {
+                json.parseToJsonElement(storage.readText(eventFile)).jsonObject["events"]?.jsonArray
+            }.getOrNull().orEmpty()
+        } else {
+            JsonArray(emptyList())
+        }
+        val event = buildJsonObject {
+            put("character", character)
+            put("note", note.take(4_000))
+            put("source", fields["review_source"]?.trim().orEmpty().ifBlank { "unknown" })
+            put("saved_at", nowIsoString())
+            put("changed_fields", buildJsonArray {
+                fields.keys
+                    .filterNot { it == "review_note" || it == "review_source" }
+                    .sorted()
+                    .forEach { add(JsonPrimitive(it)) }
+            })
+        }
+        val events = existing.takeLast(199) + event
+        eventFile.parent?.let(storage::mkdirs)
+        storage.writeTextAtomically(eventFile, json.encodeToString(JsonObject.serializer(), buildJsonObject {
+            put("events", buildJsonArray { events.forEach(::add) })
+        }))
     }
 
     fun getQualityReport(runId: String, character: String): PersonaQualityReportDto {

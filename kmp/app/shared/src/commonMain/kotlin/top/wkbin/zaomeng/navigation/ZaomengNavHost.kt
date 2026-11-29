@@ -28,6 +28,7 @@ import io.github.suqi8.coui.kmp.basic.Scaffold
 import org.koin.core.parameter.parametersOf
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
+import top.wkbin.zaomeng.data.preferences.AppPreferencesRepository
 import top.wkbin.zaomeng.di.AppPlatform
 import top.wkbin.zaomeng.feature.bookshelf.BookshelfScreen
 import top.wkbin.zaomeng.feature.bookshelf.BookshelfViewModel
@@ -89,6 +90,7 @@ fun ZaomengNavHost(
     val pagerState = rememberPagerState(pageCount = { mainTabs.size })
     val pagerScope = rememberCoroutineScope()
     val platform: AppPlatform = koinInject()
+    val preferencesRepository: AppPreferencesRepository = koinInject()
     val runDetailRefreshEpoch = remember { mutableStateOf(0) }
 
     val pendingLaunchRunId = remember(launchChaptersRunId) {
@@ -98,6 +100,26 @@ fun ZaomengNavHost(
         if (pendingLaunchRunId != null) {
             backStack.add(ChaptersDestination(pendingLaunchRunId))
             onChaptersLaunchConsumed()
+        }
+    }
+    // 恢复上次浏览位置：只在普通启动时执行一次；通知深链优先。
+    LaunchedEffect(Unit) {
+        if (launchChaptersRunId != null) return@LaunchedEffect
+        val preferences = try {
+            preferencesRepository.currentPreferences()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } ?: return@LaunchedEffect
+        if (!preferences.restoreLastLocation) return@LaunchedEffect
+        val lastRunId = preferences.lastRunId.trim()
+        val lastSessionId = preferences.lastSessionId.trim()
+        when {
+            lastRunId.isNotBlank() && lastSessionId.isNotBlank() ->
+                backStack.add(ChatDestination(lastRunId, lastSessionId))
+            lastRunId.isNotBlank() ->
+                backStack.add(RunDetailDestination(lastRunId))
         }
     }
 

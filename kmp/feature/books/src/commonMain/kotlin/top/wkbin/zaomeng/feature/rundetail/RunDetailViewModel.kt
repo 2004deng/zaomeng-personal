@@ -33,6 +33,7 @@ import okio.Sink
 import okio.buffer
 import okio.use
 import top.wkbin.zaomeng.data.api.RunManifestDto
+import top.wkbin.zaomeng.data.preferences.AppPreferencesRepository
 import top.wkbin.zaomeng.domain.run.LoadRunReviewUseCase
 import top.wkbin.zaomeng.domain.run.RunReviewOverview
 import kotlinx.coroutines.Job
@@ -94,6 +95,7 @@ class RunDetailViewModel(
     private val loadRunReview: LoadRunReviewUseCase,
     private val sessions: SessionRepository,
     private val createDialogueSession: CreateDialogueSessionUseCase,
+    private val appPreferences: AppPreferencesRepository,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(RunDetailUiState())
     val state: StateFlow<RunDetailUiState> = mutableState.asStateFlow()
@@ -550,6 +552,13 @@ class RunDetailViewModel(
             try {
                 val run = if (refreshManifest) runs.refreshRun(runId) else runs.getRun(runId)
                 acceptRun(run)
+                try {
+                    appPreferences.rememberRun(runId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // 偏好写入失败不应阻断书卷详情。
+                }
                 loadReviewOverview(run)
                 run.artifactIndex.characters.forEach { persona -> loadAvatar(persona.name, persona.avatarVersion) }
             } catch (cancelled: CancellationException) {

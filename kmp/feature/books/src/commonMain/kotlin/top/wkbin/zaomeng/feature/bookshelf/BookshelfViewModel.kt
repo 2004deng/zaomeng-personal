@@ -287,7 +287,7 @@ internal fun filterBookshelfRuns(state: BookshelfUiState): List<RunManifestDto> 
         BookshelfFilter.All -> { _ -> true }
         BookshelfFilter.Ready -> { run -> run.status == "ready" }
         BookshelfFilter.Running -> { run -> run.status == "running" }
-        BookshelfFilter.Draft -> { run -> run.status == "draft" }
+        BookshelfFilter.Draft -> { run -> run.status == "draft" || run.status == "pending" }
         BookshelfFilter.NeedsAttention -> { run -> run.status == "failed" || run.status == "stopped" }
     }
     val filtered = state.runs.filter { run ->

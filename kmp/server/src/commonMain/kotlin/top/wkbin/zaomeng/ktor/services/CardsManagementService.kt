@@ -220,7 +220,13 @@ class CardsManagementService(private val storage: StorageService) {
 
     private fun normalizeFields(kind: String, fields: JsonObject): JsonObject {
         val allowed = when (kind) {
-            "scene" -> SCENE_REQUIRED_FIELDS + listOf("time_hint", "public_goal", "hidden_tension", "forbidden_topics")
+            "scene" -> SCENE_REQUIRED_FIELDS + listOf(
+                "time_hint",
+                "public_goal",
+                "hidden_tension",
+                "expected_rhythm",
+                "forbidden_topics",
+            )
             else -> null // self / opening 保留全部传入字段
         }
         return buildJsonObject {

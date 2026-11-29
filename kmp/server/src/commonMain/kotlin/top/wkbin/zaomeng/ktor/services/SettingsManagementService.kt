@@ -94,6 +94,7 @@ class SettingsManagementService(
         if (responseFormatMode !in setOf("auto", "json_object", "prompt_only")) {
             throw IllegalArgumentException("Unsupported response format mode")
         }
+        requireProviderEndpoint(provider, baseUrl)
 
         // 读取现有设置
         val existingSettings = storageService.readModelSettings()
@@ -203,17 +204,22 @@ class SettingsManagementService(
             throw IllegalArgumentException("Provider and model cannot be blank")
         }
 
-        // 获取 API 密钥
-        val effectiveProfileId = profileId.ifBlank {
-            storageService.readModelSettings()?.activeProfileId.orEmpty()
-        }
-        val effectiveApiKey = apiKey.ifBlank { modelApiKeyService.getApiKey(effectiveProfileId) ?: "" }
+        // 只允许复用"同一档案且同一接口地址"的已存密钥。不能回退到活动档案：
+        // 否则给新档案填另一个服务地址并点测试，会把活动档案的密钥发给新地址。
+        val effectiveProfileId = profileId.trim()
+        val effectiveApiKey = resolveProbeApiKey(
+            profileId = effectiveProfileId,
+            requestedApiKey = apiKey,
+            requestedBaseUrl = baseUrl,
+            provider = provider,
+        )
+        val keyOptional = provider.trim().equals("ollama", ignoreCase = true)
 
-        if (effectiveApiKey.isBlank()) {
+        if (effectiveApiKey.isBlank() && !keyOptional) {
             return testResult(false, provider, model, 0, "API key not found for profile: $effectiveProfileId")
         }
 
-        val resolvedBaseUrl = baseUrl.ifBlank { "https://api.openai.com/v1" }
+        val resolvedBaseUrl = resolveProbeBaseUrl(provider, baseUrl)
         val client = modelProbeClient(effectiveProfileId, requestTimeoutSeconds)
         val startedAt = TimeSource.Monotonic.markNow()
         val result = try {
@@ -263,16 +269,22 @@ class SettingsManagementService(
         requestTimeoutSeconds: Int? = null,
     ): ModelCapabilityReportDto {
         require(provider.isNotBlank() && model.isNotBlank()) { "Provider and model cannot be blank" }
-        val effectiveProfileId = profileId.ifBlank {
-            storageService.readModelSettings()?.activeProfileId.orEmpty()
+        val effectiveProfileId = profileId.trim()
+        val effectiveApiKey = resolveProbeApiKey(
+            profileId = effectiveProfileId,
+            requestedApiKey = apiKey,
+            requestedBaseUrl = baseUrl,
+            provider = provider,
+        )
+        val keyOptional = provider.trim().equals("ollama", ignoreCase = true)
+        require(effectiveApiKey.isNotBlank() || keyOptional) {
+            "API key not found for profile: $effectiveProfileId"
         }
-        val effectiveApiKey = apiKey.ifBlank { modelApiKeyService.getApiKey(effectiveProfileId).orEmpty() }
-        require(effectiveApiKey.isNotBlank()) { "API key not found for profile: $effectiveProfileId" }
         val client = modelProbeClient(effectiveProfileId, requestTimeoutSeconds)
         return try {
             client.detectCapabilities(
                 provider = provider,
-                baseUrl = baseUrl.ifBlank { "https://api.openai.com/v1" },
+                baseUrl = resolveProbeBaseUrl(provider, baseUrl),
                 apiKey = effectiveApiKey,
                 model = model,
                 reasoningEffort = reasoningEffort,
@@ -282,6 +294,49 @@ class SettingsManagementService(
         } finally {
             client.close()
         }
+    }
+
+    private fun requireProviderEndpoint(provider: String, baseUrl: String) {
+        if (!provider.trim().equals("anthropic", ignoreCase = true)) return
+        val normalized = baseUrl.trim()
+        if (normalized.isEmpty() || "api.anthropic.com" in normalized) {
+            throw IllegalArgumentException(
+                "Anthropic 原生协议尚未支持；请填写 OpenAI 兼容网关地址，或改用自定义服务商。",
+            )
+        }
+    }
+
+    private fun resolveProbeBaseUrl(provider: String, baseUrl: String): String {
+        requireProviderEndpoint(provider, baseUrl)
+        val isOllama = provider.trim().equals("ollama", ignoreCase = true)
+        val fallback = if (isOllama) "http://127.0.0.1:11434/v1" else "https://api.openai.com/v1"
+        val resolved = baseUrl.trim().ifBlank { fallback }
+        if (!isOllama) return resolved
+        val trimmed = resolved.trimEnd('/')
+        return if (trimmed.endsWith("/v1")) trimmed else "$trimmed/v1"
+    }
+
+    /**
+     * 测试/能力检测使用的密钥：只有用户显式输入，或"同一档案 + 同一接口地址"时才复用已存密钥。
+     * 不回退到当前活动档案，避免把一个服务的密钥发送到另一个地址。
+     */
+    private fun resolveProbeApiKey(
+        profileId: String,
+        requestedApiKey: String,
+        requestedBaseUrl: String,
+        provider: String,
+    ): String {
+        val explicit = requestedApiKey.trim()
+        if (explicit.isNotBlank()) return explicit
+        if (profileId.isBlank()) return ""
+        if (provider.trim().equals("ollama", ignoreCase = true)) return ""
+        val savedProfile = storageService.readModelSettings()?.profiles
+            ?.firstOrNull { it.profileId == profileId }
+            ?: return ""
+        val savedEndpoint = modelDiscoveryEndpoint(savedProfile.baseUrl.orEmpty())
+        val requestedEndpoint = modelDiscoveryEndpoint(requestedBaseUrl)
+        if (savedEndpoint != requestedEndpoint) return ""
+        return modelApiKeyService.getApiKey(profileId).orEmpty()
     }
 
     private fun modelProbeClient(profileId: String, requested: Int?): LlmClient {
@@ -300,7 +355,9 @@ class SettingsManagementService(
     private fun kotlinx.serialization.json.JsonObjectBuilder.putProfileFields(profile: ModelProfile?) {
         val profileId = profile?.profileId.orEmpty()
         val keyConfigured = profileId.isNotBlank() && modelApiKeyService.hasApiKey(profileId)
-        val configured = !profile?.provider.isNullOrBlank() && !profile.model.isNullOrBlank() && keyConfigured
+        val keyOptional = profile?.provider?.trim()?.equals("ollama", ignoreCase = true) == true
+        val configured = !profile?.provider.isNullOrBlank() && !profile.model.isNullOrBlank() &&
+            (keyConfigured || keyOptional)
         put("provider", profile?.provider.orEmpty())
         put("model", profile?.model.orEmpty())
         put("base_url", profile?.baseUrl.orEmpty())

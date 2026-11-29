@@ -1599,6 +1599,7 @@ private fun statusLabel(status: String): String = when (status) {
     "ready" -> "可使用"
     "running" -> "蒸馏中"
     "draft" -> "待蒸馏"
+    "pending" -> "待蒸馏"
     "failed" -> "失败"
     "stopped" -> "已停止"
     else -> status.ifBlank { "未知" }
@@ -1608,6 +1609,7 @@ private fun statusCopy(status: String): String = when (status) {
     "ready" -> "人物资料和关系已经整理完成。"
     "running" -> "人物和关系正在这台手机上逐步浮现。"
     "draft" -> "正文已经导入，尚未调用模型。"
+    "pending" -> "正文已经导入，尚未调用模型。"
     "failed" -> "这次蒸馏没有完成，已有结果仍会保留。"
     "stopped" -> "蒸馏已停止，可以按原人物重新开始。"
     else -> "书卷状态正在更新。"

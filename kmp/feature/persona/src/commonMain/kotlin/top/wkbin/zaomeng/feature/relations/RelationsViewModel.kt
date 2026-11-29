@@ -85,11 +85,11 @@ class RelationsViewModel(
         viewModelScope.launch {
             mutableState.update { it.copy(savingPairKey = pairKey, error = "", message = "") }
             try {
-                val details = repository.updateRelation(runId, item)
-                mutableState.update {
-                    it.copy(
+                val saved = repository.updateRelation(runId, item)
+                mutableState.update { current ->
+                    current.copy(
                         savingPairKey = "",
-                        details = details,
+                        details = mergeSavedRelationDetails(current.details, saved),
                         message = "${item.characters.joinToString("、")}的关系已保存。",
                     )
                 }
@@ -109,4 +109,25 @@ class RelationsViewModel(
     fun dismissNotice() {
         mutableState.update { it.copy(error = "", message = "") }
     }
+}
+
+/**
+ * 保存只应替换被保存的那一组关系；其他条目可能还有未保存的本地草稿，
+ * 不能因为服务端返回整份列表就把它们回滚。
+ */
+internal fun mergeSavedRelationDetails(
+    current: RelationDetailsDto?,
+    saved: RelationDetailsDto,
+): RelationDetailsDto {
+    val currentItems = current?.items.orEmpty()
+    if (currentItems.isEmpty()) return saved
+    val savedByPair = saved.items.associateBy(RelationItemDto::pairKey)
+    val merged = buildList {
+        currentItems.forEach { item ->
+            add(savedByPair[item.pairKey] ?: item)
+        }
+        val known = currentItems.mapTo(hashSetOf(), RelationItemDto::pairKey)
+        saved.items.filterNot { it.pairKey in known }.forEach(::add)
+    }
+    return saved.copy(items = merged, relationCount = merged.size)
 }

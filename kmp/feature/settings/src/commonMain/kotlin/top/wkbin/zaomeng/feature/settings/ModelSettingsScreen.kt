@@ -228,7 +228,11 @@ fun ModelProfileEditorScreen(
                                 onValueChange = viewModel::updateBaseUrl,
                                 label = "接口地址",
                                 placeholder = "留空使用服务商默认地址",
-                                supportingText = if (state.provider == "ollama") "127.0.0.1 指向手机自身；电脑上的 Ollama 请填写局域网地址。" else null,
+                                supportingText = when (state.provider) {
+                                    "ollama" -> "127.0.0.1 指向手机自身；电脑上的 Ollama 请填写局域网地址。"
+                                    "anthropic" -> "原生 Anthropic 协议暂未支持；请填写 OpenAI 兼容网关地址。"
+                                    else -> null
+                                },
                             )
                             if (state.provider != "ollama") {
                                 EditorField(
