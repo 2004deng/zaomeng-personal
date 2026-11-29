@@ -74,17 +74,27 @@ KEY_PASSWORD        # keyPassword
 CI 流程：
 
 1. 跑 Android 单测和 JVM 回归；
-2. 从 secrets 还原 keystore，构建签名 release；
-3. 校验 APK 证书必须是 `f36ce6b8…`，并校验 keystore 本身也是该证书；
-4. 从 APK 读取 `versionCode` / `versionName`；
-5. 若 `v<versionName>` Release 不存在，创建新 Release 并上传 APK；
-6. 若已存在，只保留 Actions 工件，不覆盖已发布版本。
+2. 从 secrets 还原 keystore；
+3. 读取 `build.gradle.kts` 的基线 `versionCode` / `versionName`，自动生成本次版本：
+   `versionCode = 基线 + GITHUB_RUN_NUMBER`，`versionName = <基线>.<GITHUB_RUN_NUMBER>`，
+   并同步改写 `AppMetadata.kt`；
+4. 构建签名 release；
+5. 校验 APK 证书必须是 `f36ce6b8…`，并校验 keystore 本身也是该证书；
+6. 从 APK 读取 `versionCode` / `versionName`；
+7. 若 `v<versionName>` Release 不存在，创建新 Release 并上传 APK；
+8. 若同一运行号重跑导致 Release 已存在，只保留 Actions 工件，不覆盖已发布版本。
 
-因此发布新版本只需要：
+因此**每次推送 `main` 都会产生一个唯一版本号和一个新的 `v<versionName>` Release**，
+新包的 `versionCode` 严格大于上一轮 CI 构建，可直接覆盖安装。
+
+需要抬高版本基线时（例如大的功能节点），仍按下面步骤修改：
 
 1. 修改 `kmp/app/androidApp/build.gradle.kts` 的 `versionCode` 和 `versionName`；
 2. 同步 `AppMetadata.kt`；
 3. 提交并推送 `main`。
+
+注意：CI 自动版本号会高于本地 `build.gradle.kts` 的基线。若手机上已装 CI 包，
+本地出包需要先把本地基线提高到不低于已安装的 `versionCode`，或卸载后重装。
 
 ## 4. 旧签名迁移
 

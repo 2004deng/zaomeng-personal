@@ -116,15 +116,21 @@ JVM 目标只用于跑这些回归测试，不产出可分发产物。
 
 ## 升级与版本号
 
-每次出包前同时递增 `kmp/app/androidApp/build.gradle.kts` 里的 `versionCode`（必须严格递增，
-否则无法覆盖安装）和 `versionName`；`kmp/ui/shared/.../AppMetadata.kt` 的
-`VERSION_NAME`/`VERSION_CODE` 是「应用与支持」页展示用的副本，需同步修改。
+`kmp/app/androidApp/build.gradle.kts` 里的 `versionCode` / `versionName` 是**版本基线**；
+`kmp/ui/shared/.../AppMetadata.kt` 的 `VERSION_NAME`/`VERSION_CODE` 是「应用与支持」页展示用的副本。
 
-GitHub Actions 会从 APK 读取这两个值：
+GitHub Actions 每次推送 `main` 会自动生成该次构建的版本：
 
-- 新版本 → 创建 `v<versionName>` Release，例如 `v2.1.5-personal`；
-- 该 Release 已存在 → 只上传 Actions 工件，不重复覆盖已发布版本；
-- 同一提交的本地包和 CI 包版本号一致，证书一致，可以互相覆盖。
+- `versionCode = 基线 + GITHUB_RUN_NUMBER`；
+- `versionName = <基线>.<GITHUB_RUN_NUMBER>`，例如 `2.1.5-personal.42`；
+- 同步改写 `AppMetadata.kt`，应用内显示的版本与 APK 一致；
+- 每次推送都创建新的 `v<versionName>` Release；同一运行号重跑时只保留 Actions 工件，不覆盖已发布版本。
+
+因此日常推送无需手动改版本；只有在需要抬高基线（大的功能节点）时才同时递增
+`build.gradle.kts` 的 `versionCode`/`versionName` 并同步 `AppMetadata.kt`。
+
+注意：CI 包版本号高于本地基线。手机上装过 CI 包后，直接装本地低版本包会提示降级；
+要给本地包覆盖安装，先提高本地基线到不低于已装版本，或卸载后重装。
 
 ## 已知限制
 

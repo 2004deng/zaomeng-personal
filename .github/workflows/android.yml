@@ -5,7 +5,8 @@ env:
   EXPECTED_CERT_SHA256: f36ce6b8f2b8df4a5eed38c3cc1d78f420c266d2f5d10729f2cde137ad5608dc
 
 # push 到 main：先跑测试，通过后才构建并发布 APK；测试失败则不发布。
-# 每个新 versionName 创建一个 v<versionName> Release；同一版本已存在时只保留 Actions 工件。
+# 每次 push 自动把 versionName 追加 .<运行号>、versionCode 增加运行号，并创建对应的
+# v<versionName> Release；同一运行号重跑时只保留 Actions 工件，不覆盖已发布版本。
 # 手动触发时可勾选 skip_tests 跳过测试直接出包（紧急用）。
 on:
   push:
@@ -84,6 +85,38 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+
+      # 每次推送自动生成唯一版本：versionCode = 基线 + 运行号，versionName 追加 .<运行号>。
+      # 这样每次 push 都会创建新的 v<versionName> Release，且新包能覆盖旧包安装。
+      # 基线仍由 build.gradle.kts / AppMetadata.kt 的提交值决定；需要人为抬高基线时再改这两个文件。
+      - name: Derive per-push build version
+        id: buildver
+        shell: bash
+        run: |
+          GRADLE_FILE=kmp/app/androidApp/build.gradle.kts
+          META_FILE=kmp/ui/shared/src/commonMain/kotlin/top/wkbin/zaomeng/app/shared/AppMetadata.kt
+          BASE_CODE=$(sed -n 's/^.*versionCode = \([0-9][0-9]*\).*$/\1/p' "$GRADLE_FILE" | head -1)
+          BASE_NAME=$(sed -n 's/^.*versionName = "\([^"]*\)".*$/\1/p' "$GRADLE_FILE" | head -1)
+          if [ -z "$BASE_CODE" ] || [ -z "$BASE_NAME" ]; then
+            echo "::error::无法读取基线 versionCode/versionName"
+            exit 1
+          fi
+          BUILD_NUMBER="${GITHUB_RUN_NUMBER:?GITHUB_RUN_NUMBER is required}"
+          NEW_CODE=$((BASE_CODE + BUILD_NUMBER))
+          NEW_NAME="${BASE_NAME}.${BUILD_NUMBER}"
+          sed -i "s/^\( *\)versionCode = ${BASE_CODE}$/\1versionCode = ${NEW_CODE}/" "$GRADLE_FILE"
+          sed -i "s/^\( *\)versionName = \"${BASE_NAME}\"$/\1versionName = \"${NEW_NAME}\"/" "$GRADLE_FILE"
+          sed -i "s/const val VERSION_NAME = \"${BASE_NAME}\"/const val VERSION_NAME = \"${NEW_NAME}\"/" "$META_FILE"
+          sed -i "s/const val VERSION_CODE = ${BASE_CODE}$/const val VERSION_CODE = ${NEW_CODE}/" "$META_FILE"
+          grep -q "versionCode = ${NEW_CODE}" "$GRADLE_FILE"
+          grep -q "versionName = \"${NEW_NAME}\"" "$GRADLE_FILE"
+          grep -q "VERSION_NAME = \"${NEW_NAME}\"" "$META_FILE"
+          grep -q "VERSION_CODE = ${NEW_CODE}" "$META_FILE"
+          echo "version_code=${NEW_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${NEW_NAME}" >> "$GITHUB_OUTPUT"
+          echo "base_version=${BASE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "基线 ${BASE_NAME}（${BASE_CODE}）+ 运行号 ${BUILD_NUMBER} → ${NEW_NAME}（${NEW_CODE}）"
 
       # 用仓库 secrets 里的个人 keystore 签名：签名固定，后续版本才能覆盖安装。
       - name: Restore signing keystore
@@ -215,9 +248,13 @@ jobs:
           body: |
             造梦个人自用 APK，versionCode ${{ steps.apkmeta.outputs.version_code }}。
 
+            基线版本：${{ steps.buildver.outputs.base_version }}
+            自动构建号：${{ steps.buildver.outputs.build_number }}
+            提交：${{ github.sha }}
+
             由 GitHub Actions 构建并使用个人 keystore 签名。
             证书 SHA-256：${{ env.EXPECTED_CERT_SHA256 }}
             包名：com.deng2004.zaomeng
 
-            同签名、版本号不降低时可直接覆盖安装。
+            同签名、版本号递增，可直接覆盖安装上一次的 CI 包。
           files: kmp/app/androidApp/build/outputs/apk/release/*.apk
