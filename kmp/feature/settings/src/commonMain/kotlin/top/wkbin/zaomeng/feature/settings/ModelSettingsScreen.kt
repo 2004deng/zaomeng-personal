@@ -450,14 +450,11 @@ fun ModelProfileEditorScreen(
         }
         if (showModelSheet) {
             val models = remember(catalog, state.discoveredModels, state.model) {
-                val presetModels = catalog?.models.orEmpty()
-                val presetById = presetModels.associateBy { it.id }
-                buildList {
-                    val current = state.model.trim()
-                    if (current.isNotEmpty()) add(presetById[current] ?: ModelChoice(current, current))
-                    state.discoveredModels.forEach { add(presetById[it] ?: ModelChoice(it, it)) }
-                    addAll(presetModels)
-                }.distinctBy { it.id }
+                modelSelectionChoices(
+                    presetModels = catalog?.models.orEmpty(),
+                    discoveredModels = state.discoveredModels,
+                    currentModel = state.model,
+                )
             }
             ModelSelectionSheet(
                 models = models,
