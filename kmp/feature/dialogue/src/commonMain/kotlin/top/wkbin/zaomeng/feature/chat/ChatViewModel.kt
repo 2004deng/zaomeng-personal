@@ -18,6 +18,7 @@ import top.wkbin.zaomeng.data.api.ChatSearchResultDto
 import top.wkbin.zaomeng.data.api.ReusableCardDto
 import top.wkbin.zaomeng.data.api.TranscriptItemDto
 import top.wkbin.zaomeng.data.preferences.AppPreferencesRepository
+import top.wkbin.zaomeng.data.preferences.ChatComposerDraft
 import top.wkbin.zaomeng.data.preferences.ChatDisplayPreferences
 import top.wkbin.zaomeng.domain.chat.LoadChatSessionUseCase
 import kotlinx.coroutines.CancellationException
@@ -26,6 +27,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
@@ -107,6 +111,50 @@ class ChatViewModel(
                 mutableState.update { it.copy(chatDisplay = preferences) }
             }
         }
+        viewModelScope.launch {
+            mutableState
+                .map { current ->
+                    if (
+                        current.session == null || current.loading || current.refreshing ||
+                        current.draftPersistencePaused
+                    ) {
+                        null
+                    } else {
+                        Triple(
+                            current.runId,
+                            current.sessionId,
+                            ChatComposerDraft(
+                                text = current.draft,
+                                messageKind = current.messageKind,
+                                pacing = current.pacing,
+                                speakerOverride = current.draftSpeakerOverride,
+                            ),
+                        )
+                    }
+                }
+                .distinctUntilChanged()
+                .collectLatest { request ->
+                    if (request == null) return@collectLatest
+                    delay(CHAT_DRAFT_SAVE_DEBOUNCE_MS)
+                    try {
+                        preferencesRepository.saveChatComposerDraft(request.first, request.second, request.third)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        mutableState.update { current ->
+                            if (
+                                current.runId == request.first && current.sessionId == request.second &&
+                                current.draft == request.third.text && current.messageKind == request.third.messageKind &&
+                                current.pacing == request.third.pacing && current.draftSpeakerOverride == request.third.speakerOverride
+                            ) {
+                                current.copy(error = error.readableMessage("聊天草稿暂未保存。"))
+                            } else {
+                                current
+                            }
+                        }
+                    }
+                }
+        }
     }
 
     fun load(runId: String, sessionId: String, force: Boolean = false) {
@@ -142,6 +190,7 @@ class ChatViewModel(
         cancelToolRequest()
         val targetChanged = current.runId != normalizedRunId ||
             current.sessionId != normalizedSessionId
+        val restoreComposerDraft = targetChanged || current.session == null
         if (targetChanged || force) {
             streamEngine.cancel()
             stopContinuousObserve(notice = "")
@@ -190,11 +239,29 @@ class ChatViewModel(
                 }
                 val plugins = loadChatPlugins()
                 val retained = preferencesRepository.getPendingChatSend(normalizedRunId, normalizedSessionId)
+                val savedComposerDraft = if (restoreComposerDraft) {
+                    preferencesRepository.getChatComposerDraft(normalizedRunId, normalizedSessionId)
+                } else {
+                    null
+                }
                 updateLoadState(requestId, normalizedRunId, normalizedSessionId) {
                     it.copy(
                         loading = false,
                         refreshing = false,
                         session = session,
+                        draft = if (restoreComposerDraft) savedComposerDraft?.text.orEmpty() else it.draft,
+                        draftSpeakerOverride = if (restoreComposerDraft) {
+                            savedComposerDraft?.speakerOverride.orEmpty()
+                        } else {
+                            it.draftSpeakerOverride
+                        },
+                        messageKind = if (restoreComposerDraft) {
+                            savedComposerDraft?.messageKind ?: it.messageKind
+                        } else {
+                            it.messageKind
+                        },
+                        pacing = if (restoreComposerDraft) savedComposerDraft?.pacing ?: it.pacing else it.pacing,
+                        draftPersistencePaused = false,
                         retainedSend = retained,
                         failedOperationId = retained?.operationId ?: it.failedOperationId,
                         failedMessage = retained?.message ?: it.failedMessage,
@@ -405,7 +472,7 @@ class ChatViewModel(
     }
 
     fun updateDraft(value: String) {
-        if (state.value.sendOutcomeUnknown || state.value.failedOperationId.isNotBlank()) return
+        if (!state.value.canEditDraft) return
         mutableState.update {
             it.copy(
                 draft = value,
@@ -417,7 +484,7 @@ class ChatViewModel(
     }
 
     fun clearDraftSpeakerOverride() {
-        if (state.value.sending || state.value.failedOperationId.isNotBlank()) return
+        if (!state.value.canEditDraft) return
         mutableState.update {
             it.copy(
                 draftSpeakerOverride = "",
@@ -482,8 +549,7 @@ class ChatViewModel(
     fun selectMessageKind(kind: String) {
         val current = state.value
         if (
-            kind !in messageKinds || current.sending || current.recovering ||
-            current.sendOutcomeUnknown || current.failedOperationId.isNotBlank() ||
+            kind !in messageKinds || !current.canEditDraft ||
             current.toolBusy.isNotBlank()
         ) return
         mutableState.update { it.copy(messageKind = kind, error = "") }
@@ -492,8 +558,7 @@ class ChatViewModel(
     fun selectPacing(pacing: String) {
         val current = state.value
         if (
-            pacing !in pacingOptions || current.sending || current.recovering ||
-            current.sendOutcomeUnknown || current.failedOperationId.isNotBlank() ||
+            pacing !in pacingOptions || !current.canEditDraft ||
             current.toolBusy.isNotBlank()
         ) return
         mutableState.update { it.copy(pacing = pacing, error = "") }
@@ -544,6 +609,52 @@ class ChatViewModel(
         )
     }
 
+    fun stopGeneration() {
+        val snapshot = state.value
+        if (!snapshot.sending || snapshot.failedOperationId.isBlank()) return
+        val unpersistedSend = snapshot.draftPersistencePaused
+        cancelRecoveryRequest()
+        streamEngine.cancel()
+        if (unpersistedSend) {
+            // 发送协程可能在 outbox 落盘前就被取消：这里补写，保证这条消息仍是可重试的持久记录。
+            snapshot.retainedSend?.let { retained ->
+                viewModelScope.launch {
+                    try {
+                        preferencesRepository.savePendingChatSend(retained)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // 界面仍保留这条待处理消息；写盘失败时由发送失败路径提示。
+                    }
+                }
+            }
+        }
+        mutableState.update { current ->
+            if (
+                current.runId != snapshot.runId || current.sessionId != snapshot.sessionId ||
+                current.failedOperationId != snapshot.failedOperationId || !current.sending
+            ) {
+                current
+            } else {
+                current.copy(
+                    sending = false,
+                    sendOutcomeUnknown = true,
+                    draftPersistencePaused = false,
+                    modelReasoning = "",
+                    streamingReplies = emptyList(),
+                    pendingUserMessage = current.pendingUserMessage?.copy(
+                        status = PendingUserMessageStatus.OutcomeUnknown,
+                        statusText = "已停止接收，正在核对本轮结果",
+                        retryable = false,
+                    ),
+                    notice = "已停止接收回复，正在核对本轮结果。",
+                    error = "",
+                )
+            }
+        }
+        reconcileUnknownSend()
+    }
+
     fun toggleContinuousObserve() = continuousObserveController.toggle()
 
     fun pauseContinuousObserve() = continuousObserveController.pause()
@@ -587,14 +698,31 @@ class ChatViewModel(
                 mutableState.update { current ->
                     if (current.runId != snapshot.runId || current.sessionId != snapshot.sessionId ||
                         current.failedOperationId != snapshot.failedOperationId) current
-                    else current.copy(
-                        recovering = false, failedOperationId = "", failedMessage = "", failedSpeakerOverride = "",
-                        retainedSend = null, sendBaselineTranscript = null, pendingUserMessage = null,
-                        draft = if (edit) snapshot.failedMessage else current.draft,
-                        draftSpeakerOverride = if (edit) snapshot.failedSpeakerOverride else current.draftSpeakerOverride,
-                        messageKind = if (edit) snapshot.failedMessageKind else current.messageKind,
-                        error = "", notice = if (edit) "已保留输入，可以修改后重新发送。" else "已删除这条未发送的消息。",
-                    )
+                    else {
+                        // 生成期间可能已经写下一条草稿；编辑失败消息时不能把它覆盖掉。
+                        val preservedNextMessage = current.draft.takeIf(String::isNotBlank)
+                        val restoredDraft = when {
+                            !edit -> current.draft
+                            preservedNextMessage == null -> snapshot.failedMessage
+                            else -> snapshot.failedMessage + "\n\n" + preservedNextMessage
+                        }
+                        current.copy(
+                            recovering = false,
+                            draftPersistencePaused = false,
+                            failedOperationId = "",
+                            failedMessage = "",
+                            retainedSend = null, sendBaselineTranscript = null, pendingUserMessage = null,
+                            draft = restoredDraft,
+                            draftSpeakerOverride = if (edit) snapshot.failedSpeakerOverride else current.draftSpeakerOverride,
+                            messageKind = if (edit) snapshot.failedMessageKind else current.messageKind,
+                            error = "",
+                            notice = when {
+                                !edit -> "已删除这条未发送的消息。"
+                                preservedNextMessage == null -> "已保留输入，可以修改后重新发送。"
+                                else -> "已把失败内容放回输入框，并保留了你写下的下一条。"
+                            },
+                        )
+                    }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
@@ -668,7 +796,7 @@ class ChatViewModel(
                             },
                             transcriptCount = recovered.transcriptCount,
                         ),
-                        draft = if (responseWasCommitted) "" else it.draft,
+                        draftPersistencePaused = false,
                         sendOutcomeUnknown = snapshot.sendOutcomeUnknown && !resolved,
                         sendBaselineTranscript = if (resolved) null else it.sendBaselineTranscript,
                         // 未提交时保留失败操作标识：气泡已经显示为"可重试"，
@@ -771,7 +899,7 @@ class ChatViewModel(
                             recovering = false,
                             session = restored,
                             earlierNextOffset = restored.transcript.size.takeIf { size -> size < restored.transcriptCount },
-                            draft = "",
+                            draftPersistencePaused = false,
                             sendOutcomeUnknown = false,
                             sendBaselineTranscript = null,
                             failedOperationId = "",
@@ -897,7 +1025,7 @@ class ChatViewModel(
                         recovering = false,
                         session = restored,
                         earlierNextOffset = restored.transcript.size.takeIf { size -> size < restored.transcriptCount },
-                        draft = if (responseWasCommitted) "" else it.draft,
+                        draftPersistencePaused = false,
                         sendOutcomeUnknown = !resolved,
                         sendBaselineTranscript = if (resolved) null else it.sendBaselineTranscript,
                         failedOperationId = if (responseWasCommitted) "" else it.failedOperationId,
@@ -1051,5 +1179,6 @@ class ChatViewModel(
         val pacingOptions = setOf("brief", "normal", "detailed")
         const val INITIAL_TRANSCRIPT_PAGE = 100
         const val EARLIER_TRANSCRIPT_PAGE = 100
+        const val CHAT_DRAFT_SAVE_DEBOUNCE_MS = 350L
     }
 }

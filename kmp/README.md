@@ -46,7 +46,7 @@ JVM 目标保留下来供 `jvmTest` 回归测试使用，不产出桌面分发�
 
 APK 输出在 `app/androidApp/build/outputs/apk/{release,debug}/`。
 
-模型参数、SSE 解析、事实纠错、蒸馏恢复或聊天失败处理相关变更，至少覆盖下列服务端与 feature 回归（仍从本目录运行）：
+模型参数、SSE 解析、事实纠错、蒸馏恢复、聊天失败处理或聊天停止/草稿相关变更，至少覆盖下列服务端与 feature 回归（仍从本目录运行）：
 
 ```bash
 ./gradlew :core:contracts:jvmTest :server:storage:jvmTest :server:llm:jvmTest \

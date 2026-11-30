@@ -88,9 +88,17 @@ flowchart LR
 
 ## 聊天失败发送暂存
 
-`AppPreferencesRepository` 通过 DataStore 按 run/session 保存一条已尝试发送的 `PendingChatSend`。客户端在网络请求前持久化输入、operation ID、原请求开关和历史基线；没有通用草稿自动保存。暂存不可被另一次操作静默覆盖，成功或用户明确编辑/删除时只移除匹配 operation 的记录，删除会话/书卷时清理其暂存。
+`AppPreferencesRepository` 通过 DataStore 按 run/session 保存一条已尝试发送的 `PendingChatSend`。客户端在网络请求前持久化输入、operation ID、原请求开关和历史基线；未发送的普通输入另走会话草稿，见下一节。暂存不可被另一次操作静默覆盖，成功或用户明确编辑/删除时只移除匹配 operation 的记录，删除会话/书卷时清理其暂存。
 
 打开会话后恢复失败气泡并查询原 operation 回执，不自动生成。结果未知时禁用重发和删除；确认失败后允许重发、编辑、删除；确认已提交时恢复该 operation 的结果并移除暂存。持有暂存时不以其他轮次的历史增长推断本次成功。流在没有 `complete` 的情况下结束也进入结果核对流程，不把 EOF 当成成功。
+
+## 聊天停止与草稿
+
+普通发送在请求真正开始前就把 `sending` 置位，输入框只由 `ChatUiState.canEditDraft` 控制，因此生成期间可以继续编辑下一条，而发送、工具与会话切换仍按原条件禁用。发送开始时先清空输入并暂停草稿写入，`savePendingChatSend` 在同一 DataStore 事务里写入 outbox 并删除被消费的草稿，随后恢复草稿写入，避免崩溃后重复恢复已发送内容。
+
+停止按钮调用 `ChatViewModel.stopGeneration()`：取消当前流式协程，立即把本轮标记为结果未知并进入 `reconcileUnknownSend()`。回执为 `completed` 时合入该 operation 的提交结果；为 `failed` 时保留为可重试的失败消息；仍在生成时保留核对/恢复入口。若停止发生在 outbox 落盘前，会补写这次发送，保证消息不丢。
+
+输入内容、输入模式、回复节奏与人物代发按 run/session 防抖保存到 `chat_composer_draft/…`（350 ms），首次打开或切换会话时恢复，刷新同一会话不覆盖当前输入。编辑失败消息时把失败内容放回输入框，并保留下一条草稿。草稿为默认值时不写盘，`forgetSession`/`forgetRun` 同时清理。
 
 ## 模型参数与上游兼容
 
@@ -144,6 +152,12 @@ flowchart LR
 - 领域表：runs、sessions、messages、cards、personas 等，用于索引、列表和分页。
 
 `DomainStore` 在已识别文档写入/删除时同步领域表。任何新增文档类型都要评估是否需要同步规则。
+
+### 本机偏好与输入暂存
+
+聊天展示偏好、已尝试发送的 `PendingChatSend` 和会话输入草稿不进入书卷文档，而是保存在设备级 DataStore：
+`pending_chat_send/…` 与 `chat_composer_draft/…` 都以 `run长度:run/session` 为键，互不覆盖。草稿只在本机，
+不随书卷包导出；卸载应用或清除数据后连同其他偏好一起丢失。删除会话或书卷时对应键一并清理。
 
 ### 会话历史
 

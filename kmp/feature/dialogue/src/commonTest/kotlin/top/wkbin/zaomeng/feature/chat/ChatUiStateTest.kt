@@ -32,6 +32,23 @@ class ChatUiStateTest {
     }
 
     @Test
+    fun composerAllowsEditingNextMessageWhileGeneratingOnly() {
+        val idle = ChatUiState(
+            runId = readySession.runId,
+            sessionId = readySession.sessionId,
+            loading = false,
+            session = readySession,
+        )
+
+        assertTrue(idle.canEditDraft)
+        assertTrue(idle.copy(sending = true, failedOperationId = "op-1").canEditDraft)
+        assertFalse(idle.copy(sending = true, sendOutcomeUnknown = true).canEditDraft)
+        assertFalse(idle.copy(sending = true, recovering = true).canEditDraft)
+        assertFalse(idle.copy(sending = true, continuousObserveEnabled = true).canEditDraft)
+        assertFalse(idle.copy(failedOperationId = "failed").canEditDraft)
+    }
+
+    @Test
     fun refreshIsBlockedWhileAnotherSessionOperationIsActive() {
         val idle = ChatUiState(
             runId = readySession.runId,

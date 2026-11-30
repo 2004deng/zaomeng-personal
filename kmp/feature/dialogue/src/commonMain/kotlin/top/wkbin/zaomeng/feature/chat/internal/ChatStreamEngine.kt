@@ -52,6 +52,44 @@ internal class ChatStreamEngine(
                 suppressTranscriptMessage, snapshot.session?.revision ?: 0L,
                 snapshot.session?.transcriptCount ?: 0,
             )
+        var startAccepted = false
+        updateState { current ->
+            if (current.runId != snapshot.runId || current.sessionId != snapshot.sessionId || current.sending) {
+                current
+            } else {
+                startAccepted = true
+                current.copy(
+                    sending = true,
+                    draft = "",
+                    draftSpeakerOverride = "",
+                    draftPersistencePaused = showPendingUserMessage,
+                    error = "",
+                    modelReasoning = "",
+                    captureNextPrompt = false,
+                    streamingReplies = emptyList(),
+                    sendOutcomeUnknown = false,
+                    failedOperationId = operationId,
+                    retainedSend = if (showPendingUserMessage) retained else null,
+                    failedMessage = message,
+                    failedMessageKind = messageKind,
+                    failedSpeakerOverride = speakerOverride,
+                    sendBaselineTranscript = snapshot.session?.transcript,
+                    pendingUserMessage = if (showPendingUserMessage) {
+                        PendingUserMessage(
+                            operationId = operationId,
+                            message = message,
+                            messageKind = messageKind,
+                            speakerOverride = speakerOverride,
+                            status = PendingUserMessageStatus.Sending,
+                            statusText = "正在发送",
+                        )
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+        if (!startAccepted) return
         sendJob = scope.launch {
             var completedEventReceived = false
             val reasoningBuffer = StringBuilder()
@@ -132,44 +170,16 @@ internal class ChatStreamEngine(
                 }
             }
 
-            updateState { current ->
-                if (current.runId != snapshot.runId || current.sessionId != snapshot.sessionId) {
-                    current
-                } else {
-                    current.copy(
-                        sending = true,
-                        draft = "",
-                        draftSpeakerOverride = "",
-                        error = "",
-                        modelReasoning = "",
-                        captureNextPrompt = false,
-                        streamingReplies = emptyList(),
-                        sendOutcomeUnknown = false,
-                        failedOperationId = operationId,
-                        retainedSend = if (showPendingUserMessage) retained else null,
-                        failedMessage = message,
-                        failedMessageKind = messageKind,
-                        failedSpeakerOverride = speakerOverride,
-                        sendBaselineTranscript = snapshot.session?.transcript,
-                        pendingUserMessage = if (showPendingUserMessage) {
-                            PendingUserMessage(
-                                operationId = operationId,
-                                message = message,
-                                messageKind = messageKind,
-                                speakerOverride = speakerOverride,
-                                status = PendingUserMessageStatus.Sending,
-                                statusText = "正在发送",
-                            )
-                        } else {
-                            null
-                        },
-                    )
-                }
-            }
             if (!isCurrent(snapshot, operationId)) return@launch
 
             try {
-                if (showPendingUserMessage) pendingSends?.savePendingChatSend(retained)
+                if (showPendingUserMessage) {
+                    pendingSends?.savePendingChatSend(
+                        retained,
+                        clearComposerDraft = snapshot.retainedSend?.operationId != operationId,
+                    )
+                    updateSendState(snapshot, operationId) { it.copy(draftPersistencePaused = false) }
+                }
                 dialogue.streamReply(
                     runId = snapshot.runId,
                     sessionId = snapshot.sessionId,
@@ -292,7 +302,7 @@ internal class ChatStreamEngine(
                                     sending = false,
                                     session = session,
                                     earlierNextOffset = session.transcript.size.takeIf { it < session.transcriptCount },
-                                    draft = "",
+                                    draftPersistencePaused = false,
                                     sendOutcomeUnknown = false,
                                     sendBaselineTranscript = null,
                                     failedOperationId = "",
@@ -497,11 +507,11 @@ internal class ChatStreamEngine(
             }
             current.copy(
                 sending = false,
+                draftPersistencePaused = false,
                 session = restoredSession,
                 earlierNextOffset = restoredSession?.let { session ->
                     session.transcript.size.takeIf { it < session.transcriptCount }
                 },
-                draft = if (responseWasCommitted) "" else current.draft,
                 sendOutcomeUnknown = outcomeUnknown,
                 sendBaselineTranscript = if (outcomeUnknown) baseline else null,
                 failedOperationId = if (responseWasCommitted || !showPendingUserMessage) "" else operationId,

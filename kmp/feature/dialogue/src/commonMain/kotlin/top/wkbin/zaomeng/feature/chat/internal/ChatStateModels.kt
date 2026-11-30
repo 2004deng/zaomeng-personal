@@ -155,6 +155,8 @@ data class ChatUiState(
     val factCorrectionsError: String = "",
     val draft: String = "",
     val draftSpeakerOverride: String = "",
+    /** 暂停草稿写入，直到本轮 outbox 原子落盘完成。 */
+    val draftPersistencePaused: Boolean = false,
     val messageKind: String = "dialogue",
     val pacing: String = "normal",
     val searchQuery: String = "",
@@ -164,6 +166,16 @@ data class ChatUiState(
     val notice: String = "",
     val error: String = "",
 ) {
+    val canEditDraft: Boolean
+        get() = !loading &&
+            !refreshing &&
+            !loadingEarlier &&
+            !recovering &&
+            !sendOutcomeUnknown &&
+            !continuousObserveEnabled &&
+            (sending || failedOperationId.isBlank()) &&
+            (sending || toolBusy.isBlank())
+
     val canSend: Boolean
         get() = !loading &&
             !refreshing &&

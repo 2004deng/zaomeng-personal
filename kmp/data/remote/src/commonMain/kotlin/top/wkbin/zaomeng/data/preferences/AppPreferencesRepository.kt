@@ -128,19 +128,38 @@ class AppPreferencesRepository(
     suspend fun currentPreferences(): AppPreferences = preferences.first()
 
     private val pendingSendJson = Json { ignoreUnknownKeys = true }
+    private val composerDraftJson = Json { ignoreUnknownKeys = true }
     private fun pendingSendPrefix(runId: String) = "pending_chat_send/${runId.length}:$runId/"
     private fun pendingSendKey(runId: String, sessionId: String) = stringPreferencesKey(pendingSendPrefix(runId) + sessionId)
+    private fun composerDraftPrefix(runId: String) = "chat_composer_draft/${runId.length}:$runId/"
+    private fun composerDraftKey(runId: String, sessionId: String) =
+        stringPreferencesKey(composerDraftPrefix(runId) + sessionId)
+
+    suspend fun getChatComposerDraft(runId: String, sessionId: String): ChatComposerDraft? =
+        dataStore.data.first()[composerDraftKey(runId, sessionId)]
+            ?.let { composerDraftJson.decodeFromString<ChatComposerDraft>(it) }
+
+    suspend fun saveChatComposerDraft(runId: String, sessionId: String, draft: ChatComposerDraft) {
+        require(runId.isNotBlank() && sessionId.isNotBlank())
+        dataStore.edit { values ->
+            val key = composerDraftKey(runId, sessionId)
+            if (draft.isDefault) values.remove(key)
+            else values[key] = composerDraftJson.encodeToString(draft)
+        }
+    }
 
     suspend fun getPendingChatSend(runId: String, sessionId: String): PendingChatSend? =
         dataStore.data.first()[pendingSendKey(runId, sessionId)]?.let { pendingSendJson.decodeFromString<PendingChatSend>(it) }
 
-    suspend fun savePendingChatSend(send: PendingChatSend) {
+    suspend fun savePendingChatSend(send: PendingChatSend, clearComposerDraft: Boolean = true) {
         require(send.runId.isNotBlank() && send.sessionId.isNotBlank() && send.operationId.isNotBlank())
         dataStore.edit { values ->
             val key = pendingSendKey(send.runId, send.sessionId)
             val previous = values[key]?.let { pendingSendJson.decodeFromString<PendingChatSend>(it) }
             require(previous == null || previous == send) { "请先处理上一条未完成的发送。" }
             values[key] = pendingSendJson.encodeToString(send)
+            // The outbox is the durable copy once a new send starts; clear only the consumed draft.
+            if (clearComposerDraft) values.remove(composerDraftKey(send.runId, send.sessionId))
         }
     }
 
@@ -184,8 +203,10 @@ class AppPreferencesRepository(
     suspend fun forgetRun(runId: String) {
         val normalizedRunId = runId.trim()
         dataStore.edit { values ->
-            values.asMap().keys.filter { it.name.startsWith(pendingSendPrefix(normalizedRunId)) }
-                .forEach { values.remove(it) }
+            values.asMap().keys.filter {
+                it.name.startsWith(pendingSendPrefix(normalizedRunId)) ||
+                    it.name.startsWith(composerDraftPrefix(normalizedRunId))
+            }.forEach { values.remove(it) }
             if (values[KEY_LAST_RUN_ID] == normalizedRunId) {
                 values.remove(KEY_LAST_RUN_ID)
                 values.remove(KEY_LAST_SESSION_ID)
@@ -198,6 +219,7 @@ class AppPreferencesRepository(
         val normalizedSessionId = sessionId.trim()
         dataStore.edit { values ->
             values.remove(pendingSendKey(normalizedRunId, normalizedSessionId))
+            values.remove(composerDraftKey(normalizedRunId, normalizedSessionId))
             if (
                 values[KEY_LAST_RUN_ID] == normalizedRunId &&
                 values[KEY_LAST_SESSION_ID] == normalizedSessionId

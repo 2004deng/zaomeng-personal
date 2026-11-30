@@ -135,6 +135,7 @@ internal fun ChatComposer(
     onInvokePluginAction: (ChatPluginAction) -> Unit,
     onOpenDirector: () -> Unit,
     onSend: () -> Unit,
+    onStopGeneration: () -> Unit,
     onToggleContinuousObserve: () -> Unit,
     onToggleGenerationEnhancer: (ChatGenerationEnhancer) -> Unit,
     onRecover: () -> Unit,
@@ -165,10 +166,9 @@ internal fun ChatComposer(
             .filter { it.isNotBlank() && it != session.controlledCharacter }
             .distinct()
     }
-    val inputEnabled = !state.sending && !state.recovering &&
-            !state.sendOutcomeUnknown && state.failedOperationId.isBlank()
+    val inputEnabled = state.canEditDraft
     val pluginActionBusy = state.toolBusy.startsWith("plugin:")
-    val draftInputEnabled = inputEnabled && state.toolBusy != "suggest" && !pluginActionBusy
+    val draftInputEnabled = state.canEditDraft && state.toolBusy != "suggest" && !pluginActionBusy
     val mentionColor = COUITheme.colorScheme.primary
     val mentionTransformation = remember(participants, mentionColor) {
         MentionVisualTransformation(participants, mentionColor)
@@ -557,6 +557,20 @@ internal fun ChatComposer(
                     Icon(COUIIcons.Pause, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
                     Text("暂停")
+                }
+            } else if (state.sending) {
+                Button(
+                    onClick = onStopGeneration,
+                    modifier = Modifier.height(40.dp),
+                    cornerRadius = 20.dp,
+                    minWidth = ButtonDefaults.MinWidthSmall,
+                    minHeight = 40.dp,
+                    colors = ButtonDefaults.buttonColorsPrimary(),
+                    insideMargin = PaddingValues(horizontal = 12.dp),
+                ) {
+                    Icon(COUIIcons.Pause, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("停止")
                 }
             } else {
                 IconButton(

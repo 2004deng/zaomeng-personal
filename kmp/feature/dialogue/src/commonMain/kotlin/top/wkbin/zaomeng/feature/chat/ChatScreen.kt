@@ -258,6 +258,7 @@ fun ChatScreen(
                                 onInvokePluginAction = viewModel::invokePluginAction,
                                 onOpenDirector = { directorOpen = true },
                                 onSend = viewModel::send,
+                                onStopGeneration = viewModel::stopGeneration,
                                 onToggleContinuousObserve = viewModel::toggleContinuousObserve,
                                 onToggleGenerationEnhancer = viewModel::toggleGenerationEnhancer,
                                 onRecover = viewModel::recoverPending,

@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.lifecycle.ViewModelStore
 import java.lang.reflect.Proxy
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
@@ -14,6 +15,7 @@ import kotlinx.coroutines.test.*
 import top.wkbin.zaomeng.data.*
 import top.wkbin.zaomeng.data.api.*
 import top.wkbin.zaomeng.data.preferences.AppPreferencesRepository
+import top.wkbin.zaomeng.data.preferences.ChatComposerDraft
 import top.wkbin.zaomeng.data.preferences.PendingChatSend
 import top.wkbin.zaomeng.domain.chat.ChatSessionGateway
 import top.wkbin.zaomeng.domain.chat.LoadChatSessionUseCase
@@ -171,6 +173,162 @@ class ChatFailedSendTest {
     }
 
     @Test
+    fun `composer draft survives reopen and is removed with its session`() = runTest(dispatcher) {
+        val f = Fixture()
+        f.preferences.saveChatComposerDraft(
+            "run",
+            "session",
+            ChatComposerDraft(
+                text = "生成时先写下一句",
+                messageKind = "narration",
+                pacing = "detailed",
+                speakerOverride = "旁白",
+            ),
+        )
+        val vm = viewModel(f)
+        vm.load("run", "session")
+        advanceUntilIdle()
+        assertEquals("生成时先写下一句", vm.state.value.draft)
+        assertEquals("narration", vm.state.value.messageKind)
+        assertEquals("detailed", vm.state.value.pacing)
+        assertEquals("旁白", vm.state.value.draftSpeakerOverride)
+
+        f.preferences.forgetSession("run", "session")
+        assertNull(f.preferences.getChatComposerDraft("run", "session"))
+    }
+
+    @Test
+    fun `editing while generating keeps the next message after the turn completes`() = runTest(dispatcher) {
+        val f = Fixture()
+        val gate = CompletableDeferred<DialogueStreamEvent?>()
+        f.gatedEvent = gate
+        val vm = viewModel(f)
+        vm.load("run", "session")
+        advanceUntilIdle()
+        vm.updateDraft("第一句")
+        vm.send()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.sending, "流式响应尚未到达时应保持生成中")
+        assertEquals("第一句", f.preferences.getPendingChatSend("run", "session")?.message, "发送内容必须先持久化")
+
+        vm.updateDraft("生成中写下的下一句")
+        assertEquals("生成中写下的下一句", vm.state.value.draft)
+        val appended = listOf(
+            TranscriptItemDto(role = "user", message = "第一句", turnId = "turn"),
+            TranscriptItemDto(role = "character", speaker = "角色", message = "收到", turnId = "turn"),
+        )
+        gate.complete(
+            DialogueStreamEvent.Complete(
+                session = f.session.copy(revision = 2, transcriptCount = 3),
+                replayed = false,
+                turnId = "turn",
+                appendedTranscript = appended,
+                transcriptCount = 3,
+            ),
+        )
+        advanceUntilIdle()
+        assertFalse(vm.state.value.sending, "完成后应结束生成状态")
+        assertEquals(3, vm.state.value.session?.transcript?.size, "完成事件应合入本轮回复")
+        assertEquals("生成中写下的下一句", vm.state.value.draft, "完成后不能清空下一条草稿")
+        assertNull(f.preferences.getPendingChatSend("run", "session"))
+        assertEquals("生成中写下的下一句", f.preferences.getChatComposerDraft("run", "session")?.text)
+    }
+
+    @Test
+    fun `stopping generation reconciles an uncommitted turn and keeps the next draft`() = runTest(dispatcher) {
+        val f = Fixture()
+        f.gatedEvent = CompletableDeferred()
+        val vm = viewModel(f)
+        vm.load("run", "session")
+        advanceUntilIdle()
+        vm.updateDraft("这句要停")
+        vm.send()
+        advanceUntilIdle()
+        vm.updateDraft("停之前写下的下一句")
+        vm.stopGeneration()
+        advanceUntilIdle()
+        assertFalse(vm.state.value.sending)
+        assertFalse(vm.state.value.sendOutcomeUnknown, "服务器回执为失败时应结束未知状态")
+        assertEquals(PendingUserMessageStatus.Failed, vm.state.value.pendingUserMessage?.status)
+        assertEquals("这句要停", vm.state.value.failedMessage)
+        assertTrue(vm.state.value.failedOperationId.isNotBlank())
+        assertEquals("停之前写下的下一句", vm.state.value.draft)
+        assertNotNull(f.preferences.getPendingChatSend("run", "session"), "停止后仍应保留可重试记录")
+
+        vm.discardFailedSend()
+        advanceUntilIdle()
+        assertNull(vm.state.value.pendingUserMessage)
+        assertEquals("停之前写下的下一句", vm.state.value.draft)
+    }
+
+    @Test
+    fun `stopping generation restores a reply the server had already committed`() = runTest(dispatcher) {
+        val f = Fixture()
+        val gate = CompletableDeferred<DialogueStreamEvent?>()
+        f.gatedEvent = gate
+        f.operationStatus = "completed"
+        f.operationResultSession = f.session.copy(revision = 2, transcriptCount = 3)
+        f.operationTranscriptCount = 3
+        f.operationAppended = listOf(
+            TranscriptItemDto(role = "user", message = "已完成的一句", turnId = "turn"),
+            TranscriptItemDto(role = "character", speaker = "角色", message = "已经收到", turnId = "turn"),
+        )
+        val vm = viewModel(f)
+        vm.load("run", "session")
+        advanceUntilIdle()
+        vm.updateDraft("已完成的一句")
+        vm.send()
+        advanceUntilIdle()
+        vm.updateDraft("下一句还没发")
+        vm.stopGeneration()
+        advanceUntilIdle()
+        assertFalse(vm.state.value.sending)
+        assertFalse(vm.state.value.sendOutcomeUnknown)
+        assertNull(vm.state.value.pendingUserMessage, "已提交的回执应清空待处理消息")
+        assertEquals(3, vm.state.value.session?.transcript?.size)
+        assertEquals("下一句还没发", vm.state.value.draft)
+        assertNull(f.preferences.getPendingChatSend("run", "session"))
+    }
+
+    @Test
+    fun `editing a failed send preserves the next message typed during generation`() = runTest(dispatcher) {
+        val f = Fixture()
+        val gate = CompletableDeferred<DialogueStreamEvent?>()
+        f.gatedEvent = gate
+        val vm = viewModel(f)
+        vm.load("run", "session")
+        advanceUntilIdle()
+        vm.updateDraft("会失败的这句")
+        vm.send()
+        advanceUntilIdle()
+        vm.updateDraft("生成中写下的下一句")
+        gate.complete(DialogueStreamEvent.Failure("模型暂不可用", true))
+        advanceUntilIdle()
+        assertEquals(PendingUserMessageStatus.Failed, vm.state.value.pendingUserMessage?.status)
+        assertEquals("生成中写下的下一句", vm.state.value.draft, "失败收尾不能清掉下一条草稿")
+        vm.editFailedSend()
+        advanceUntilIdle()
+        assertEquals("会失败的这句\n\n生成中写下的下一句", vm.state.value.draft, "编辑失败消息应保留下一条草稿")
+    }
+
+    @Test
+    fun `stopping before the outbox write still keeps the message durable`() = runTest(dispatcher) {
+        val f = Fixture()
+        f.gatedEvent = CompletableDeferred()
+        val vm = viewModel(f)
+        vm.load("run", "session")
+        advanceUntilIdle()
+        vm.updateDraft("抢在落盘前停止")
+        vm.send()
+        // 不推进调度：发送协程还没机会写 outbox 就被停止。
+        vm.stopGeneration()
+        advanceUntilIdle()
+        assertFalse(vm.state.value.sending)
+        assertNotNull(f.preferences.getPendingChatSend("run", "session"), "停止不应丢掉这条待发送消息")
+        assertEquals("抢在落盘前停止", f.preferences.getPendingChatSend("run", "session")?.message)
+    }
+
+    @Test
     fun `outbox isolates sessions refuses replacement and removes only matching operation`() = runTest(dispatcher) {
         val data = MemoryPreferences()
         val preferences = AppPreferencesRepository(data)
@@ -201,10 +359,25 @@ class ChatFailedSendTest {
         val requests = mutableListOf<List<Any?>>()
         var event: DialogueStreamEvent? = DialogueStreamEvent.Failure("模型暂不可用", true)
         var operationUnavailable = false
+        /** 非空时流式响应等待测试手动完成，模拟仍在生成中的一轮。 */
+        var gatedEvent: CompletableDeferred<DialogueStreamEvent?>? = null
+        var operationStatus = "failed"
+        var operationFailureMessage = "模型暂不可用"
+        var operationRetryable = true
+        var operationResultSession: DialogueSessionDto? = null
+        var operationAppended: List<TranscriptItemDto> = emptyList()
+        var operationTranscriptCount = 0
         val sessions = proxy<SessionRepository> { name, _ -> when (name) {
             "getSessionOperation" -> {
                 if (operationUnavailable) throw IllegalStateException("离线")
-                DialogueOperationStatusResponse(status = "failed", retryable = true, failureMessage = "模型暂不可用")
+                DialogueOperationStatusResponse(
+                    status = operationStatus,
+                    retryable = operationRetryable,
+                    failureMessage = operationFailureMessage,
+                    transcriptCount = operationTranscriptCount,
+                    session = operationResultSession,
+                    appendedTranscript = operationAppended,
+                )
             }
             "getSession" -> session
             else -> error(name)
@@ -212,7 +385,9 @@ class ChatFailedSendTest {
         val dialogue = proxy<DialogueRepository> { name, args -> when (name) {
             "streamReply" -> {
                 requests += args.toList()
-                flow { event?.let { emit(it) } }
+                val gate = gatedEvent
+                if (gate != null) flow { gate.await()?.let { emit(it) } }
+                else flow { event?.let { emit(it) } }
             }
             "getDialogueMemoryQuality" -> MemoryQualityReportDto()
             else -> error(name)
