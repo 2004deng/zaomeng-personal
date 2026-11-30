@@ -5,6 +5,7 @@ env:
   EXPECTED_CERT_SHA256: f36ce6b8f2b8df4a5eed38c3cc1d78f420c266d2f5d10729f2cde137ad5608dc
 
 # push 到 main：先跑测试，通过后才构建并发布 APK；测试失败则不发布。
+# 纯说明文档（Markdown、docs/、LICENSE）的推送不触发构建；提示词文件仍会出包。
 # 每次 push 自动把 versionName 追加 .<运行号>、versionCode 增加运行号，并创建对应的
 # v<versionName> Release；同一运行号重跑时只保留 Actions 工件，不覆盖已发布版本。
 # 手动触发时可勾选 skip_tests 跳过测试直接出包（紧急用）。
@@ -12,6 +13,12 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - "*.md"
+      - "**/*.md"
+      - "docs/**"
+      - "LICENSE"
+      - ".github/pull_request_template.md"
   workflow_dispatch:
     inputs:
       skip_tests:

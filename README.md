@@ -138,7 +138,8 @@ GitHub Actions 每次推送 `main` 会自动生成该次构建的版本：
 - `versionName = <基线>.<GITHUB_RUN_NUMBER>`，例如 `2.1.5-personal.42`；
 - 同步改写 `AppMetadata.kt`，应用内显示的版本与 APK 一致；
 - 每次推送都创建新的 `v<versionName>` Release；同一运行号重跑时只保留 Actions 工件，不覆盖已发布版本；
-- Release 说明会按类型自动整理上一次 Release 以来的用户可见更新（新功能、修复、体验优化），构建与文档提交不计入。
+- Release 说明会按类型自动整理上一次 Release 以来的用户可见更新（新功能、修复、体验优化），构建与文档提交不计入；
+- 纯说明文档（Markdown、`docs/`、`LICENSE`）的推送不触发构建，需要时可在 Actions 手动运行工作流。
 
 因此日常推送无需手动改版本；只有在需要抬高基线（大的功能节点）时才同时递增
 `build.gradle.kts` 的 `versionCode`/`versionName` 并同步 `AppMetadata.kt`。

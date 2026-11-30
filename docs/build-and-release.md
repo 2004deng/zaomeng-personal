@@ -86,8 +86,11 @@ CI 流程：
 8. 若 `v<versionName>` Release 不存在，创建新 Release 并上传 APK；
 9. 若同一运行号重跑导致 Release 已存在，只保留 Actions 工件，不覆盖已发布版本。
 
-因此**每次推送 `main` 都会产生一个唯一版本号和一个新的 `v<versionName>` Release**，
+因此**代码、提示词或构建配置的推送**都会产生一个唯一版本号和一个新的 `v<versionName>` Release，
 新包的 `versionCode` 严格大于上一轮 CI 构建，可直接覆盖安装。
+
+纯说明文档（`*.md`、`docs/**`、`LICENSE`）的推送不会触发构建；如果修改文档后仍需要出包，
+在 GitHub Actions 页面手动运行 `Android APK` 工作流即可（可勾选跳过测试）。
 
 需要抬高版本基线时（例如大的功能节点），仍按下面步骤修改：
 
