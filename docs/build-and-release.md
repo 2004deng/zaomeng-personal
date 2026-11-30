@@ -81,8 +81,10 @@ CI 流程：
 4. 构建签名 release；
 5. 校验 APK 证书必须是 `f36ce6b8…`，并校验 keystore 本身也是该证书；
 6. 从 APK 读取 `versionCode` / `versionName`；
-7. 若 `v<versionName>` Release 不存在，创建新 Release 并上传 APK；
-8. 若同一运行号重跑导致 Release 已存在，只保留 Actions 工件，不覆盖已发布版本。
+7. 对比上一个 Release，用 `.github/scripts/release_notes.py` 把提交按类型整理成
+   “新功能 / 修复 / 性能优化 / 体验优化”，构建、CI、文档和测试提交不计入；
+8. 若 `v<versionName>` Release 不存在，创建新 Release 并上传 APK；
+9. 若同一运行号重跑导致 Release 已存在，只保留 Actions 工件，不覆盖已发布版本。
 
 因此**每次推送 `main` 都会产生一个唯一版本号和一个新的 `v<versionName>` Release**，
 新包的 `versionCode` 严格大于上一轮 CI 构建，可直接覆盖安装。

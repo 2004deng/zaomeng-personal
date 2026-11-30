@@ -76,6 +76,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK
         uses: actions/setup-java@v4
@@ -237,6 +239,28 @@ jobs:
             echo "将创建新 Release：$TAG"
           fi
 
+      - name: Build release changelog
+        id: notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PREV_TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName' 2>/dev/null || true)
+          if [ -n "$PREV_TAG" ] && [ "$PREV_TAG" != "v${{ steps.apkmeta.outputs.version_name }}" ] \
+            && git rev-parse -q --verify "refs/tags/$PREV_TAG" >/dev/null 2>&1; then
+            python3 .github/scripts/release_notes.py --since "$PREV_TAG" > /tmp/release-notes.md
+          else
+            PREV_TAG=""
+            python3 .github/scripts/release_notes.py --limit 20 > /tmp/release-notes.md
+          fi
+          {
+            echo "changelog<<CHANGELOG_EOF"
+            cat /tmp/release-notes.md
+            echo "CHANGELOG_EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "previous_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
+          cat /tmp/release-notes.md
+
       - name: Publish versioned release
         if: steps.release_state.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
@@ -246,6 +270,9 @@ jobs:
           prerelease: false
           make_latest: true
           body: |
+            ${{ steps.notes.outputs.changelog }}
+
+            ---
             造梦个人自用 APK，versionCode ${{ steps.apkmeta.outputs.version_code }}。
 
             基线版本：${{ steps.buildver.outputs.base_version }}
