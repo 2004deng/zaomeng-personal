@@ -88,6 +88,7 @@ interface RunRepository {
     ): RunManifestDto
 
     suspend fun resumeDistill(runId: String): RunManifestDto
+    suspend fun retryRelations(runId: String): RunManifestDto
 
     suspend fun redistill(
         runId: String,

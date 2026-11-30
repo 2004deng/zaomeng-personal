@@ -3,6 +3,9 @@
 package top.wkbin.zaomeng.ktor.services
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -131,34 +134,69 @@ class DistillExecutor(
     private fun lifecycleLock(runId: String): SimpleLock =
         lifecycleLocks[(runId.hashCode() and Int.MAX_VALUE) % lifecycleLocks.size]
 
-    /** 启动蒸馏任务（幂等：同一 run 已有任务则不重复启动）。 */
-    fun start(runId: String, characters: List<String>) {
+    /** Register before dispatch, including the case where stop wins before the coroutine starts. */
+    fun start(runId: String, characters: List<String>, relationsOnly: Boolean = false) {
         val id = PathSafety.validateStorageId(runId, "run_id")
         val normalized = characters.map(String::trim).filter(String::isNotEmpty).distinct()
         if (normalized.isEmpty()) return
-        val started = runningLock.withLock {
-            if (id in deleting || running.containsKey(id)) {
-                false
-            } else {
-                // Job 的创建和注册必须在同一把锁内完成。旧实现先注册 Job() 占位，
-                // 快速失败时 finally 可能先删掉占位，随后又把已完成 Job 放回 map，
-                // 导致该 run 永久被认为仍在运行。
-                running[id] = scope.launch {
-                    try {
-                        execute(id, normalized)
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (e: Exception) {
-                        PlatformLog.e(TAG, "Distillation failed for run=$id: ${e.message}", e)
-                        fail(id, e.message ?: "蒸馏失败")
-                    } finally {
-                        runningLock.withLock { running.remove(id) }
-                    }
+        val job = runningLock.withLock {
+            if (id in deleting || running.containsKey(id)) return@withLock null
+            val worker = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    execute(id, normalized, relationsOnly)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    PlatformLog.e(TAG, "Distillation failed for run=$id: ${error.message}", error)
+                    fail(id, error.message ?: "蒸馏失败")
                 }
-                true
+            }
+            running[id] = worker
+            worker.invokeOnCompletion { cause ->
+                lifecycleLock(id).withLock {
+                    // Completion handlers run after all child requests have exited.
+                    if (cause is CancellationException || isStopRequested(id)) {
+                        finishRun(id, stopped = true)
+                    }
+                    runningLock.withLock { if (running[id] === worker) running.remove(id) }
+                }
+            }
+            worker
+        }
+        job?.start()
+    }
+
+    /** A stop acknowledgement is still running until the registered worker has really exited. */
+    fun requestStop(runId: String): JsonObject = withRunLifecycle(runId) {
+        requestStopLocked(PathSafety.validateStorageId(runId, "run_id"))
+    }
+
+    private fun requestStopLocked(runId: String): JsonObject {
+        val worker = runningLock.withLock { running[runId] }
+        val now = nowIsoString()
+        val updated = storage.updateRunManifest(runId) { manifest ->
+            if (worker == null && manifest["status"]?.jsonPrimitive?.contentOrNull != "running") {
+                return@updateRunManifest manifest
+            }
+            buildJsonObject {
+                manifest.forEach { (key, value) -> put(key, value) }
+                put("status", if (worker == null) "stopped" else "running")
+                put("success", false)
+                put("updated_at", now)
+                put("control", buildJsonObject {
+                    manifest["control"]?.jsonObject?.forEach { (key, value) -> put(key, value) }
+                    put("stop_requested", worker != null)
+                    put("stop_requested_at", now)
+                })
+                put("progress", buildJsonObject {
+                    manifest["progress"]?.jsonObject?.forEach { (key, value) -> put(key, value) }
+                    put("stage", if (worker == null) "stopped" else "stopping")
+                    put("message", if (worker == null) "蒸馏已停止，已完成资料已保留。" else "正在停止，等待后台请求退出；已完成资料会保留。")
+                })
             }
         }
-        if (!started) return
+        worker?.cancel(CancellationException("用户停止蒸馏"))
+        return updated
     }
 
     /** 后端进程重启后，将失去内存协程的 running 任务转换为可恢复状态。 */
@@ -173,11 +211,11 @@ class DistillExecutor(
                     // 扫描期间清单可能已被收尾，只有仍是 running 才改写。
                     if (manifest["status"]?.jsonPrimitive?.contentOrNull != "running") return@updateRunManifest manifest
                     buildJsonObject {
-                        manifest.forEach { (key, value) -> put(key, value) }
+                        finishDistillManifest(manifest, now, stopped = true).forEach { (key, value) -> put(key, value) }
                         put("status", "stopped")
                         put("updated_at", now)
                         put("progress", buildJsonObject {
-                            manifest["progress"]?.jsonObject?.forEach { (key, value) -> put(key, value) }
+                            finishDistillManifest(manifest, now, stopped = true)["progress"]?.jsonObject?.forEach { (key, value) -> put(key, value) }
                             put("stage", "interrupted")
                             put("message", "蒸馏进程已中断，可以继续恢复。")
                             put("current_character", "")
@@ -204,20 +242,11 @@ class DistillExecutor(
      * 超时后强制取消协程；返回是否在超时前自然结束。
      */
     suspend fun stopAndWait(runId: String, timeoutMillis: Long = 10_000): Boolean {
-        val job = runningLock.withLock { running[runId.trim()] } ?: return true
-        runCatching {
-            storage.updateRunManifest(runId) { manifest ->
-                buildJsonObject {
-                    manifest.forEach { (key, value) -> if (key != "control") put(key, value) }
-                    put("control", buildJsonObject {
-                        manifest["control"]?.jsonObject?.forEach { (key, value) -> put(key, value) }
-                        put("stop_requested", true)
-                    })
-                }
-            }
-        }.onFailure { error ->
-            PlatformLog.w(TAG, "Failed to request stop for run=$runId: ${error.message}", error)
-        }
+        val job = lifecycleLock(runId).withLock {
+            val worker = runningLock.withLock { running[runId.trim()] }
+            if (worker != null) requestStopLocked(runId.trim())
+            worker
+        } ?: return true
         val finished = withTimeoutOrNull(timeoutMillis) {
             job.join()
             true
@@ -237,7 +266,7 @@ class DistillExecutor(
     // 主流程
     // ------------------------------------------------------------------
 
-    private suspend fun execute(runId: String, characters: List<String>) {
+    private suspend fun execute(runId: String, characters: List<String>, relationsOnly: Boolean) {
         val startedAt = nowIsoString()
         val manifest = storage.readRunManifest(runId) ?: return
         val runDir = storage.getRunDirectory(runId)
@@ -249,7 +278,7 @@ class DistillExecutor(
 
         applyDistillProgress(runId, "text_loaded", mapOf("source_path" to sourcePath))
         val completedSet = readCompletedCharacters(runId)
-        val pending = characters.filterNot { it in completedSet }
+        val pending = if (relationsOnly) emptyList() else characters.filterNot { it in completedSet }
         applyDistillProgress(
             runId,
             "characters_ready",
@@ -282,10 +311,16 @@ class DistillExecutor(
         val maxSentences = manifest["max_sentences"]?.jsonPrimitive?.intOrNull ?: 120
         val maxChars = manifest["max_chars"]?.jsonPrimitive?.intOrNull ?: 50_000
 
+        if (relationsOnly) {
+            generateGraphSafely(runId, runDir, novelText, sourcePath, novelId, characters, maxSentences, maxChars)
+            finishRun(runId)
+            return
+        }
+
         for (character in pending) {
+            currentCoroutineContext().ensureActive()
             if (isStopRequested(runId)) {
-                finalizeStopped(runId, completed)
-                return
+                throw CancellationException("用户停止蒸馏")
             }
             applyDistillProgress(runId, "drafting_character", mapOf("character" to character))
             val payload = buildDistillPayload(
@@ -360,10 +395,14 @@ class DistillExecutor(
             )
             distillChunkByCharacter[character] = chunkMeta
 
+            currentCoroutineContext().ensureActive()
             applyDistillProgress(runId, "materializing_character", mapOf("character" to character))
             val writeFailure = runCatching { writeProfile(runDir, novelId, character, content) }.exceptionOrNull()
             if (writeFailure == null) {
                 completed.add(character)
+                // Commit the resume checkpoint before the optional quality review can suspend.
+                applyDistillProgress(runId, "character_done", mapOf("character" to character, "completed" to completed, "total" to characters.size))
+                patchManifest(runId) { refreshArtifactIndex(runId, it) }
                 characterDirs[character] = (runDir / "artifacts/characters/${PathSafety.sanitizePathComponent(novelId, "novelId")}/${PathSafety.sanitizePathComponent(character, "character")}").toString()
                 val repairResult = profileRepair?.let { service ->
                     applyDistillProgress(runId, "reviewing_character", mapOf("character" to character))
@@ -376,6 +415,8 @@ class DistillExecutor(
                             generatedMarkdown = content,
                             peerCharacters = characters,
                         )
+                    } catch (error: CancellationException) {
+                        throw error
                     } catch (error: Exception) {
                         PlatformLog.w(TAG, "Profile quality review failed for $character: ${error.message}")
                         null
@@ -393,17 +434,24 @@ class DistillExecutor(
             } else {
                 PlatformLog.e(TAG, "Write profile failed for $character: ${writeFailure.message}", writeFailure)
                 failed.add(character)
+                applyDistillProgress(runId, "character_failed", mapOf("character" to character, "error" to writeFailure.message.orEmpty(), "completed" to completed, "total" to characters.size))
             }
-            applyDistillProgress(runId, "character_done", mapOf("character" to character, "completed" to completed, "total" to characters.size))
 
             patchManifest(runId) { current ->
                 val refreshed = refreshArtifactIndex(runId, current)
                 val artifacts = (current["artifacts"]?.jsonObject ?: JsonObject(emptyMap())).let { old ->
                     buildJsonObject {
                         old.forEach { (k, v) -> put(k, v) }
-                        put("character_dirs", buildJsonObject { characterDirs.forEach { (k, v) -> put(k, JsonPrimitive(v)) } })
+                        put("character_dirs", buildJsonObject {
+                            (old["character_dirs"] as? JsonObject)?.forEach { (k, v) -> put(k, v) }
+                            characterDirs.forEach { (k, v) -> put(k, JsonPrimitive(v)) }
+                        })
                         put("payloads", buildJsonObject {
-                            put("distill_characters", buildJsonObject { distillPayloadPaths.forEach { (k, v) -> put(k, JsonPrimitive(v)) } })
+                            (old["payloads"] as? JsonObject)?.forEach { (k, v) -> put(k, v) }
+                            put("distill_characters", buildJsonObject {
+                                ((old["payloads"] as? JsonObject)?.get("distill_characters") as? JsonObject)?.forEach { (k, v) -> put(k, v) }
+                                distillPayloadPaths.forEach { (k, v) -> put(k, JsonPrimitive(v)) }
+                            })
                         })
                     }
                 }
@@ -426,52 +474,19 @@ class DistillExecutor(
             }
         }
 
-        // 关系图谱
-        if (!isStopRequested(runId) && pending.isNotEmpty()) {
-            runCatching {
-                processRelationGraph(
-                    runId = runId,
-                    runDir = runDir,
-                    novelText = novelText,
-                    sourcePath = sourcePath,
-                    novelId = novelId,
-                    characters = characters,
-                    maxSentences = maxSentences,
-                    maxChars = maxChars,
-                )
-            }.onFailure { e ->
-                PlatformLog.e(TAG, "Relation graph failed for run=$runId: ${e.message}", e)
-                patchManifest(runId) { current ->
-                    val progress = (current["progress"]?.jsonObject ?: JsonObject(emptyMap())).let { old ->
-                        buildJsonObject {
-                            old.forEach { (k, v) -> put(k, v) }
-                            put("graph_status", "failed")
-                            put("message", "人物蒸馏已完成，关系图谱生成失败：${e.message}")
-                            put("stage", "graph_failed")
-                        }
-                    }
-                    buildJsonObject {
-                        current.forEach { (k, v) -> if (k != "progress") put(k, v) }
-                        put("progress", progress)
-                    }
-                }
-            }
+        currentCoroutineContext().ensureActive()
+        if (!isStopRequested(runId)) {
+            generateGraphSafely(runId, runDir, novelText, sourcePath, novelId, characters, maxSentences, maxChars)
         }
 
         finalizeSuccess(
             runId = runId,
-            planned = characters,
-            completed = completed,
-            failed = failed,
             qualityMatched = qualityMatched,
             qualityMissing = qualityMissing,
             qualityStagePresence = qualityStagePresence,
             qualityFocus = qualityFocus,
             profileRepairCharacters = profileRepairCharacters,
             distillChunkByCharacter = distillChunkByCharacter,
-            characterDirs = characterDirs,
-            distillPayloadPaths = distillPayloadPaths,
-            startedAt = startedAt,
         )
     }
 
@@ -496,6 +511,8 @@ class DistillExecutor(
                 0.2,
             ))
             content to mapOf("chunked" to false, "chunk_count" to 1)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             PlatformLog.w(TAG, "Single-pass distill failed for $character, retrying with chunked distill: ${e.message}")
             generateChunkedProfileMarkdown(runId, payload, character, peerCharacters, fallbackReason = e.message.orEmpty())
@@ -620,6 +637,40 @@ class DistillExecutor(
     // 关系图谱
     // ------------------------------------------------------------------
 
+    private suspend fun generateGraphSafely(
+        runId: String, runDir: Path, novelText: String, sourcePath: String, novelId: String,
+        characters: List<String>, maxSentences: Int, maxChars: Int,
+    ) {
+        currentCoroutineContext().ensureActive()
+        if (characters.size < 2) {
+            patchManifest(runId) { current -> buildJsonObject {
+                current.forEach { (key, value) -> put(key, value) }
+                put("progress", buildJsonObject {
+                    current["progress"]?.jsonObject?.forEach { (key, value) -> put(key, value) }
+                    put("graph_status", "skipped")
+                    put("graph_error", "")
+                })
+            } }
+            return
+        }
+        try {
+            processRelationGraph(runId, runDir, novelText, sourcePath, novelId, characters, maxSentences, maxChars)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            PlatformLog.w(TAG, "Relation graph failed for run=$runId: ${error.message}")
+            patchManifest(runId) { current -> buildJsonObject {
+                current.forEach { (key, value) -> put(key, value) }
+                put("progress", buildJsonObject {
+                    current["progress"]?.jsonObject?.forEach { (key, value) -> put(key, value) }
+                    put("graph_status", "failed")
+                    put("graph_error", error.message.orEmpty().take(300))
+                    put("stage", "graph_failed")
+                })
+            } }
+        }
+    }
+
     private suspend fun processRelationGraph(
         runId: String,
         runDir: Path,
@@ -645,6 +696,7 @@ class DistillExecutor(
         val (markdown, chunkMeta) = generateRelationMarkdown(runId, payload, characters)
         if (markdown.isBlank()) throw IllegalArgumentException("人物关系图谱结果为空。")
 
+        currentCoroutineContext().ensureActive()
         val relationsDir = runDir / "artifacts/relations"
         storage.mkdirs(relationsDir)
         val relationsFile = relationsDir / "${PathSafety.sanitizePathComponent(novelId, "novelId")}.relations.md"
@@ -721,6 +773,8 @@ class DistillExecutor(
                 0.2,
             )
             content to mapOf("chunked" to false, "chunk_count" to 1)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             PlatformLog.w(TAG, "Single-pass relation graph failed, retrying with chunked relation distill: ${e.message}")
             generateChunkedRelationMarkdown(runId, payload, characters, fallbackReason = e.message.orEmpty())
@@ -1261,7 +1315,12 @@ class DistillExecutor(
                         put("completed_count", completed.size)
                         put("total_characters", (payload["total"] as? Number)?.toInt() ?: 0)
                         put("current_character", "")
-                        put("last_error", "$character 生成失败：${payload["error"]?.toString().orEmpty()}")
+                        put("failed_characters", (oldProgress["failed_characters"].stringList() + character).distinct().toJsonArray())
+                        put("character_errors", buildJsonObject {
+                            (oldProgress["character_errors"] as? JsonObject)?.forEach { (key, value) -> put(key, value) }
+                            put(character, payload["error"]?.toString().orEmpty().take(300))
+                        })
+                        put("last_error", "$character 生成失败：${payload["error"]?.toString().orEmpty().take(300)}")
                         put("message", "$character 生成失败，已跳过")
                     }
                     "character_done" -> {
@@ -1273,8 +1332,16 @@ class DistillExecutor(
                         put("completed_count", completed.size)
                         put("total_characters", (payload["total"] as? Number)?.toInt() ?: 0)
                         put("current_character", "")
+                        put("failed_characters", oldProgress["failed_characters"].stringList().filterNot { it == character }.toJsonArray())
+                        put("character_errors", buildJsonObject {
+                            (oldProgress["character_errors"] as? JsonObject)?.forEach { (key, value) -> if (key != character) put(key, value) }
+                        })
                         put("message", "$character 蒸馏完成")
                     }
+                }
+                if (current["control"]?.jsonObject?.get("stop_requested")?.jsonPrimitive?.booleanOrNull == true) {
+                    put("stage", "stopping")
+                    put("message", "正在停止，等待后台请求退出；已完成资料会保留。")
                 }
                 put("updated_at", now)
             }
@@ -1309,6 +1376,7 @@ class DistillExecutor(
                     "rendering_graph" -> {
                         put("stage", "rendering_graph")
                         put("graph_status", "running")
+                        put("graph_error", "")
                         put("current_character", "")
                         put("message", "正在生成人物关系图谱")
                     }
@@ -1329,8 +1397,13 @@ class DistillExecutor(
                     "graph_done" -> {
                         put("stage", "graph_done")
                         put("graph_status", "complete")
+                        put("graph_error", "")
                         put("message", "人物关系图谱已生成")
                     }
+                }
+                if (current["control"]?.jsonObject?.get("stop_requested")?.jsonPrimitive?.booleanOrNull == true) {
+                    put("stage", "stopping")
+                    put("message", "正在停止，等待后台请求退出；已完成资料会保留。")
                 }
                 put("updated_at", now)
             }
@@ -1371,238 +1444,76 @@ class DistillExecutor(
 
     private fun finalizeSuccess(
         runId: String,
-        planned: List<String>,
-        completed: List<String>,
-        failed: List<String>,
         qualityMatched: Set<String>,
         qualityMissing: Set<String>,
         qualityStagePresence: Set<String>,
         qualityFocus: Map<String, Map<String, Any?>>,
         profileRepairCharacters: List<String>,
         distillChunkByCharacter: Map<String, Map<String, Any?>>,
-        characterDirs: Map<String, String>,
-        distillPayloadPaths: Map<String, String>,
-        startedAt: String,
     ) {
-        if (isStopRequested(runId)) {
-            finalizeStopped(runId, completed)
-            return
-        }
-        val now = nowIsoString()
-        val allFailed = completed.isEmpty() && planned.isNotEmpty()
-        val finalStatus = if (allFailed) "failed" else "ready"
-        val finalSuccess = !allFailed
-        val finalStage = if (allFailed) "failed" else "completed"
-        val summaryText = when {
-            allFailed -> "失败"
-            failed.isNotEmpty() -> "部分完成"
-            else -> "可使用"
-        }
-        val capabilityStatus = if (allFailed) "failed" else "complete"
-        val capabilitySuccess = !allFailed
-        val elapsedSeconds = runCatching {
-            maxOf(0.0, (Instant.parse(now) - Instant.parse(startedAt)).inWholeMilliseconds / 1000.0)
-        }.getOrDefault(0.0)
-        val updated = runCatching {
-            storage.updateRunManifest(runId) { manifest ->
-                val refreshed = refreshArtifactIndex(runId, manifest)
-                val graphStatus = manifest["progress"]?.jsonObject?.get("graph_status")?.jsonPrimitive?.contentOrNull ?: "complete"
-                val reportedGraphStatus = if (allFailed) "failed" else graphStatus
-                buildJsonObject {
-            refreshed.forEach { (k, v) -> if (k !in setOf("status", "success", "progress", "summary", "updated_at", "timing", "capabilities", "quality", "events", "artifact_index")) put(k, v) }
-            put("artifact_index", refreshed["artifact_index"] ?: manifest["artifact_index"] ?: JsonObject(emptyMap()))
-            put("status", finalStatus)
-            put("success", finalSuccess)
-            put("updated_at", now)
-            put("timing", buildJsonObject {
-                put("started_at", startedAt)
-                put("completed_at", now)
-                put("elapsed_seconds", kotlin.math.round(elapsedSeconds * 1000.0) / 1000.0)
-                put("elapsed_text", formatElapsedText(elapsedSeconds))
-            })
-            put("progress", buildJsonObject {
-                (manifest["progress"]?.jsonObject ?: JsonObject(emptyMap())).forEach { (k, v) -> put(k, v) }
-                put("stage", finalStage)
-                put("message", if (allFailed) {
-                    "蒸馏失败：${failed.size} 名人物均未生成。"
-                } else {
-                    "蒸馏完成：${completed.size} 名人物${if (failed.isNotEmpty()) "，${failed.size} 名失败" else ""}。"
-                })
-                put("current_character", "")
-                put("completed_count", completed.size)
-                put("total_characters", planned.size)
-                put("completed_characters", buildJsonArray { completed.forEach { add(JsonPrimitive(it)) } })
-                put("failed_characters", buildJsonArray { failed.forEach { add(JsonPrimitive(it)) } })
-                put("graph_status", reportedGraphStatus)
-                put("updated_at", now)
-            })
-            put("summary", buildJsonObject {
-                put("characters_total", planned.size)
-                put("characters_completed", completed.size)
-                put("graph_status", reportedGraphStatus)
-                put("status_text", summaryText)
-            })
-            put("capabilities", buildJsonObject {
-                put("distill", buildJsonObject {
-                    put("status", capabilityStatus)
-                    put("success", capabilitySuccess)
-                    put("updated_at", now)
-                    put("message", if (allFailed) "canonical profiles generation failed" else "canonical profiles generated")
-                })
-                put("materialize", buildJsonObject {
-                    put("status", capabilityStatus)
-                    put("success", capabilitySuccess)
-                    put("updated_at", now)
-                    put("message", if (allFailed) "persona bundle not written" else "persona bundle written")
-                })
-                put("export_graph", buildJsonObject {
-                    val graphComplete = !allFailed && graphStatus == "complete"
-                    put("status", if (graphComplete) "complete" else "failed")
-                    put("success", graphComplete)
-                    put("updated_at", now)
-                    put("message", if (graphComplete) "relation graph exported" else "relation graph failed")
-                })
-                put("verify_workflow", buildJsonObject {
-                    put("status", capabilityStatus)
-                    put("success", capabilitySuccess)
-                    put("updated_at", now)
-                    put("message", if (allFailed) "automatic workflow failed" else "automatic workflow finished")
-                })
-            })
-            put("quality", buildJsonObject {
-                put("matched_characters", buildJsonArray { qualityMatched.forEach { add(JsonPrimitive(it)) } })
-                put("missing_characters", buildJsonArray { qualityMissing.forEach { add(JsonPrimitive(it)) } })
+        patchManifest(runId) { manifest ->
+            val oldQuality = manifest["quality"] as? JsonObject ?: JsonObject(emptyMap())
+            val quality = buildJsonObject {
+                oldQuality.forEach { (key, value) -> put(key, value) }
+                put("matched_characters", (oldQuality["matched_characters"].stringList() + qualityMatched).distinct().toJsonArray())
+                put("missing_characters", (oldQuality["missing_characters"].stringList() + qualityMissing).distinct().toJsonArray())
                 put("strategy", "character_windows")
                 put("excerpt_stages", buildJsonObject {
-                    put("start", if ("前段" in qualityStagePresence) "yes" else "")
-                    put("mid", if ("中段" in qualityStagePresence) "yes" else "")
-                    put("end", if ("后段" in qualityStagePresence) "yes" else "")
+                    (oldQuality["excerpt_stages"] as? JsonObject)?.forEach { (k, v) -> put(k, v) }
+                    if ("前段" in qualityStagePresence) put("start", "yes")
+                    if ("中段" in qualityStagePresence) put("mid", "yes")
+                    if ("后段" in qualityStagePresence) put("end", "yes")
                 })
                 put("character_focus", buildJsonObject {
+                    (oldQuality["character_focus"] as? JsonObject)?.forEach { (key, value) -> put(key, value) }
                     qualityFocus.forEach { (name, focus) -> put(name, toJsonObject(focus)) }
                 })
-                put("profile_repairs", buildJsonObject {
-                    put("count", profileRepairCharacters.size)
-                    put("characters", buildJsonArray { profileRepairCharacters.forEach { add(JsonPrimitive(it)) } })
-                })
                 put("distill_chunk_by_character", buildJsonObject {
+                    (oldQuality["distill_chunk_by_character"] as? JsonObject)?.forEach { (key, value) -> put(key, value) }
                     distillChunkByCharacter.forEach { (name, meta) -> put(name, toJsonObject(meta)) }
                 })
-            })
-            put("events", buildJsonArray {
-                (manifest["events"]?.jsonArray ?: JsonArray(emptyList())).forEach(::add)
-                add(buildJsonObject {
-                    put("stage", if (allFailed) "workflow_failed" else "workflow_complete")
-                    put("status", if (allFailed) "failed" else "complete")
-                    put("message", if (allFailed) {
-                        "本次整理失败：${failed.size} 名人物均未生成（耗时 ${formatElapsedText(elapsedSeconds)}）"
-                    } else {
-                        "本次整理耗时 ${formatElapsedText(elapsedSeconds)}"
-                    })
-                    put("character", "")
-                    put("capability", "verify_workflow")
-                    put("timestamp", now)
+                val repairs = ((oldQuality["profile_repairs"] as? JsonObject)?.get("characters").stringList() + profileRepairCharacters).distinct()
+                put("profile_repairs", buildJsonObject { put("count", repairs.size); put("characters", repairs.toJsonArray()) })
+            }
+            buildJsonObject {
+                manifest.forEach { (key, value) -> put(key, value) }
+                put("quality", quality)
+            }
+        }
+        finishRun(runId)
+    }
+
+    private fun finishRun(runId: String, stopped: Boolean = false, fatalError: String = "") {
+        if (!stopped && isStopRequested(runId)) return // Completion handler publishes stopped only after worker exit.
+        val now = nowIsoString()
+        patchManifest(runId) { manifest ->
+            if (!stopped && manifest["control"]?.jsonObject?.get("stop_requested")?.jsonPrimitive?.booleanOrNull == true) return@patchManifest manifest
+            val startedAt = manifest["timing"]?.jsonObject?.get("started_at")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val elapsed = runCatching {
+                if (startedAt.isBlank()) 0.0 else maxOf(0.0, (Instant.parse(now) - Instant.parse(startedAt)).inWholeMilliseconds / 1000.0)
+            }.getOrDefault(0.0)
+            val final = finishDistillManifest(refreshArtifactIndex(runId, manifest), now, stopped || isStopRequested(runId), fatalError)
+            buildJsonObject {
+                final.forEach { (key, value) -> put(key, value) }
+                put("timing", buildJsonObject {
+                    put("started_at", startedAt)
+                    put(if (stopped) "stopped_at" else "completed_at", now)
+                    put("elapsed_seconds", elapsed)
+                    put("elapsed_text", "${elapsed.toInt() / 60} 分 ${elapsed.toInt() % 60} 秒")
                 })
-            })
-                }
+                put("events", buildJsonArray {
+                    (manifest["events"] as? JsonArray).orEmpty().takeLast(119).forEach(::add)
+                    add(buildJsonObject {
+                        put("stage", final["progress"]?.jsonObject?.get("stage") ?: JsonPrimitive("completed"))
+                        put("status", final["status"] ?: JsonPrimitive("ready"))
+                        put("message", final["progress"]?.jsonObject?.get("message") ?: JsonPrimitive(""))
+                        put("capability", "verify_workflow")
+                        put("timestamp", now)
+                    })
+                })
             }
-        }.onFailure { error ->
-            PlatformLog.w(TAG, "Failed to finalize run $runId: ${error.message}", error)
-        }.getOrNull()
-        if (updated == null) return
-        PlatformLog.i(TAG, "Distillation completed for run=$runId: ${completed.size}/${planned.size} characters")
-    }
-
-    private fun formatElapsedText(seconds: Double): String {
-        val totalSeconds = seconds.toInt()
-        return when {
-            totalSeconds < 60 -> "${totalSeconds} 秒"
-            totalSeconds < 3600 -> "${totalSeconds / 60} 分 ${totalSeconds % 60} 秒"
-            else -> "${totalSeconds / 3600} 小时 ${(totalSeconds % 3600) / 60} 分"
         }
     }
 
-    private fun finalizeStopped(runId: String, completed: List<String>) {
-        val now = nowIsoString()
-        runCatching {
-            storage.updateRunManifest(runId) { manifest ->
-                val startedAt = manifest["timing"]?.jsonObject?.get("started_at")?.jsonPrimitive?.contentOrNull.orEmpty()
-                val elapsedSeconds = runCatching {
-                    if (startedAt.isNotBlank()) maxOf(0.0, (Instant.parse(now) - Instant.parse(startedAt)).inWholeMilliseconds / 1000.0) else 0.0
-                }.getOrDefault(0.0)
-                buildJsonObject {
-                    manifest.forEach { (k, v) -> if (k !in setOf("status", "progress", "summary", "updated_at", "timing")) put(k, v) }
-                    put("status", "stopped")
-                    put("success", false)
-                    put("updated_at", now)
-                    put("timing", buildJsonObject {
-                        if (startedAt.isNotBlank()) put("started_at", startedAt)
-                        put("stopped_at", now)
-                        put("elapsed_seconds", kotlin.math.round(elapsedSeconds * 1000.0) / 1000.0)
-                        put("elapsed_text", formatElapsedText(elapsedSeconds))
-                    })
-                    put("progress", buildJsonObject {
-                        (manifest["progress"]?.jsonObject ?: JsonObject(emptyMap())).forEach { (k, v) -> put(k, v) }
-                        put("stage", "stopped")
-                        put("message", "蒸馏已停止，已完成 ${completed.size} 名人物。")
-                        put("current_character", "")
-                        put("completed_count", completed.size)
-                        put("completed_characters", buildJsonArray { completed.forEach { add(JsonPrimitive(it)) } })
-                        put("updated_at", now)
-                    })
-                    put("summary", buildJsonObject {
-                        put("characters_total", completed.size)
-                        put("characters_completed", completed.size)
-                        put("graph_status", "pending")
-                        put("status_text", "已停止")
-                    })
-                }
-            }
-        }.onFailure { error ->
-            PlatformLog.w(TAG, "Failed to finalize stopped run $runId: ${error.message}", error)
-        }
-        PlatformLog.i(TAG, "Distillation stopped for run=$runId: ${completed.size} characters done")
-    }
-
-    private fun fail(runId: String, message: String) {
-        val now = nowIsoString()
-        runCatching {
-            storage.updateRunManifest(runId) { manifest ->
-                val planned = (manifest["progress"]?.jsonObject?.get("total_characters")?.jsonPrimitive?.intOrNull)
-                    ?: (manifest["summary"]?.jsonObject?.get("characters_total")?.jsonPrimitive?.intOrNull)
-                    ?: 0
-                val startedAt = manifest["timing"]?.jsonObject?.get("started_at")?.jsonPrimitive?.contentOrNull.orEmpty()
-                val elapsedSeconds = runCatching {
-                    if (startedAt.isNotBlank()) maxOf(0.0, (Instant.parse(now) - Instant.parse(startedAt)).inWholeMilliseconds / 1000.0) else 0.0
-                }.getOrDefault(0.0)
-                buildJsonObject {
-                    manifest.forEach { (k, v) -> if (k !in setOf("status", "progress", "summary", "updated_at", "timing")) put(k, v) }
-                    put("status", "failed")
-                    put("success", false)
-                    put("updated_at", now)
-                    put("timing", buildJsonObject {
-                        if (startedAt.isNotBlank()) put("started_at", startedAt)
-                        put("failed_at", now)
-                        put("elapsed_seconds", kotlin.math.round(elapsedSeconds * 1000.0) / 1000.0)
-                        put("elapsed_text", formatElapsedText(elapsedSeconds))
-                    })
-                    put("progress", buildJsonObject {
-                        (manifest["progress"]?.jsonObject ?: JsonObject(emptyMap())).forEach { (k, v) -> put(k, v) }
-                        put("stage", "failed")
-                        put("message", message)
-                        put("error", message)
-                        put("updated_at", now)
-                    })
-                    put("summary", buildJsonObject {
-                        put("characters_total", planned)
-                        put("characters_completed", 0)
-                        put("graph_status", "failed")
-                        put("status_text", "失败")
-                    })
-                }
-            }
-        }.onFailure { error ->
-            PlatformLog.w(TAG, "Failed to mark run $runId failed: ${error.message}", error)
-        }
-    }
+    private fun fail(runId: String, message: String) = finishRun(runId, fatalError = message)
 }

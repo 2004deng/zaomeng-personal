@@ -24,6 +24,7 @@ internal class ChatStreamEngine(
     private val scope: CoroutineScope,
     private val currentState: () -> ChatUiState,
     private val updateState: (((ChatUiState) -> ChatUiState) -> Unit),
+    private val pendingSends: top.wkbin.zaomeng.data.preferences.AppPreferencesRepository? = null,
 ) {
     private var sendJob: Job? = null
 
@@ -44,7 +45,15 @@ internal class ChatStreamEngine(
         onFailure: (() -> Unit)? = null,
     ) {
         cancel()
+        val retained = snapshot.retainedSend?.takeIf { it.operationId == operationId }
+            ?: top.wkbin.zaomeng.data.preferences.PendingChatSend(
+                snapshot.runId, snapshot.sessionId, operationId, message, messageKind, speakerOverride,
+                snapshot.pacing, snapshot.includeInnerThoughts, snapshot.chatDisplay.showModelReasoning,
+                suppressTranscriptMessage, snapshot.session?.revision ?: 0L,
+                snapshot.session?.transcriptCount ?: 0,
+            )
         sendJob = scope.launch {
+            var completedEventReceived = false
             val reasoningBuffer = StringBuilder()
             var reasoningTruncated = false
             var reasoningFinalized = false
@@ -137,6 +146,7 @@ internal class ChatStreamEngine(
                         streamingReplies = emptyList(),
                         sendOutcomeUnknown = false,
                         failedOperationId = operationId,
+                        retainedSend = if (showPendingUserMessage) retained else null,
                         failedMessage = message,
                         failedMessageKind = messageKind,
                         failedSpeakerOverride = speakerOverride,
@@ -159,17 +169,18 @@ internal class ChatStreamEngine(
             if (!isCurrent(snapshot, operationId)) return@launch
 
             try {
+                if (showPendingUserMessage) pendingSends?.savePendingChatSend(retained)
                 dialogue.streamReply(
                     runId = snapshot.runId,
                     sessionId = snapshot.sessionId,
                     message = message,
                     messageKind = messageKind,
                     operationId = operationId,
-                    pacing = snapshot.pacing,
+                    pacing = retained.pacing,
                     speakerOverride = speakerOverride,
-                    suppressTranscriptMessage = suppressTranscriptMessage,
-                    includeInnerThoughts = snapshot.includeInnerThoughts,
-                    includeModelReasoning = snapshot.chatDisplay.showModelReasoning,
+                    suppressTranscriptMessage = retained.suppressTranscriptMessage,
+                    includeInnerThoughts = retained.includeInnerThoughts,
+                    includeModelReasoning = retained.includeModelReasoning,
                     includePromptPreview = snapshot.captureNextPrompt,
                 ).collect { event ->
                     when (event) {
@@ -269,6 +280,7 @@ internal class ChatStreamEngine(
                                 }
                                 appended = missing + appended
                             }
+                            pendingSends?.removePendingChatSend(snapshot.runId, snapshot.sessionId, operationId)
                             updateSendState(snapshot, operationId) { current ->
                                 val base = resynced?.transcript ?: current.session?.transcript ?: baseline
                                 val merged = if (resynced != null) base else mergeTranscript(base, appended)
@@ -284,6 +296,7 @@ internal class ChatStreamEngine(
                                     sendOutcomeUnknown = false,
                                     sendBaselineTranscript = null,
                                     failedOperationId = "",
+                                    retainedSend = null,
                                     failedMessage = "",
                                     failedSpeakerOverride = "",
                                     streamingReplies = emptyList(),
@@ -296,6 +309,7 @@ internal class ChatStreamEngine(
                                     error = "",
                                 )
                             }
+                            completedEventReceived = true
                             refreshMemoryQuality(snapshot)
                             onComplete?.invoke()
                         }
@@ -305,6 +319,7 @@ internal class ChatStreamEngine(
                         )
                     }
                 }
+                if (!completedEventReceived) throw StreamReplyException("连接已结束，尚未收到完成确认；发送内容已保留。", true, outcomeUnknown = true)
             } catch (cancelled: CancellationException) {
                 replyDeltaFlushJob?.cancel()
                 throw cancelled
@@ -410,6 +425,7 @@ internal class ChatStreamEngine(
             terminalConflict -> emptyList()
             operation?.status == "completed" -> operation.appendedTranscript
             operation != null -> emptyList()
+            currentState().retainedSend != null -> emptyList() // Only the matching operation receipt can prove this send committed.
             refreshed != null -> try {
                 resolveCommittedAppend(snapshot.runId, snapshot.sessionId, baselineCount, refreshed)
             } catch (cancelled: CancellationException) {
@@ -423,7 +439,7 @@ internal class ChatStreamEngine(
         var responseWasCommitted = !terminalConflict && when {
             operation?.status == "completed" -> operation.session != null
             operation != null -> false
-            else -> refreshed?.status == "ready" && committed.isNotEmpty()
+            else -> currentState().retainedSend == null && refreshed?.status == "ready" && committed.isNotEmpty()
         }
         val needsWindow = refreshed != null && (
             responseWasCommitted || snapshot.session?.revision != refreshed.revision
@@ -460,6 +476,7 @@ internal class ChatStreamEngine(
         val outcomeUnknown = !responseWasCommitted && retryable &&
             (recoveryFailed || operation?.status !in setOf("failed", "completed")) &&
             (recoveryFailed || error !is StreamReplyException || error.outcomeUnknown)
+        if (responseWasCommitted) pendingSends?.removePendingChatSend(snapshot.runId, snapshot.sessionId, operationId)
         updateSendState(snapshot, operationId) { current ->
             val failureText = if (responseWasCommitted) {
                 ""
@@ -488,6 +505,7 @@ internal class ChatStreamEngine(
                 sendOutcomeUnknown = outcomeUnknown,
                 sendBaselineTranscript = if (outcomeUnknown) baseline else null,
                 failedOperationId = if (responseWasCommitted || !showPendingUserMessage) "" else operationId,
+                retainedSend = if (responseWasCommitted) null else current.retainedSend,
                 failedMessage = if (responseWasCommitted || !showPendingUserMessage) "" else message,
                 failedMessageKind = messageKind,
                 failedSpeakerOverride = if (responseWasCommitted || !showPendingUserMessage) "" else speakerOverride,

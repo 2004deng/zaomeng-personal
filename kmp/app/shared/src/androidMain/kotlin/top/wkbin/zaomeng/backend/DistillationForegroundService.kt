@@ -174,7 +174,7 @@ class DistillationForegroundService : Service(), KoinComponent {
 
     private fun publishResultNotification(allRuns: List<RunManifestDto>, wasStopped: Boolean) {
         val observedRuns = allRuns.filter { it.runId in observedRunIds }
-        val failedCount = observedRuns.count { it.status == "failed" }
+        val failedCount = observedRuns.count { it.status == "failed" || it.needsDistillRecovery && it.status != "stopped" }
         val stopped = wasStopped || observedRuns.any { it.status == "stopped" }
         val title = when {
             failedCount > 0 -> getString(R.string.distillation_notification_failed_title)

@@ -14,6 +14,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import okio.IOException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
 
 /** 消息字号连续缩放比例：1f 为标准大小。 */
 const val CHAT_FONT_SCALE_MIN = 0.8f
@@ -124,6 +127,31 @@ class AppPreferencesRepository(
      */
     suspend fun currentPreferences(): AppPreferences = preferences.first()
 
+    private val pendingSendJson = Json { ignoreUnknownKeys = true }
+    private fun pendingSendPrefix(runId: String) = "pending_chat_send/${runId.length}:$runId/"
+    private fun pendingSendKey(runId: String, sessionId: String) = stringPreferencesKey(pendingSendPrefix(runId) + sessionId)
+
+    suspend fun getPendingChatSend(runId: String, sessionId: String): PendingChatSend? =
+        dataStore.data.first()[pendingSendKey(runId, sessionId)]?.let { pendingSendJson.decodeFromString<PendingChatSend>(it) }
+
+    suspend fun savePendingChatSend(send: PendingChatSend) {
+        require(send.runId.isNotBlank() && send.sessionId.isNotBlank() && send.operationId.isNotBlank())
+        dataStore.edit { values ->
+            val key = pendingSendKey(send.runId, send.sessionId)
+            val previous = values[key]?.let { pendingSendJson.decodeFromString<PendingChatSend>(it) }
+            require(previous == null || previous == send) { "请先处理上一条未完成的发送。" }
+            values[key] = pendingSendJson.encodeToString(send)
+        }
+    }
+
+    suspend fun removePendingChatSend(runId: String, sessionId: String, operationId: String) {
+        dataStore.edit { values ->
+            val key = pendingSendKey(runId, sessionId)
+            val saved = values[key]?.let { pendingSendJson.decodeFromString<PendingChatSend>(it) }
+            if (saved?.operationId == operationId) values.remove(key)
+        }
+    }
+
     suspend fun saveImportDefaults(characters: String, autoDistill: Boolean) {
         dataStore.edit { values ->
             values[KEY_DEFAULT_CHARACTERS] = characters
@@ -156,6 +184,8 @@ class AppPreferencesRepository(
     suspend fun forgetRun(runId: String) {
         val normalizedRunId = runId.trim()
         dataStore.edit { values ->
+            values.asMap().keys.filter { it.name.startsWith(pendingSendPrefix(normalizedRunId)) }
+                .forEach { values.remove(it) }
             if (values[KEY_LAST_RUN_ID] == normalizedRunId) {
                 values.remove(KEY_LAST_RUN_ID)
                 values.remove(KEY_LAST_SESSION_ID)
@@ -167,6 +197,7 @@ class AppPreferencesRepository(
         val normalizedRunId = runId.trim()
         val normalizedSessionId = sessionId.trim()
         dataStore.edit { values ->
+            values.remove(pendingSendKey(normalizedRunId, normalizedSessionId))
             if (
                 values[KEY_LAST_RUN_ID] == normalizedRunId &&
                 values[KEY_LAST_SESSION_ID] == normalizedSessionId

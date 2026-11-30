@@ -117,10 +117,12 @@ Authorization: Bearer <token>
 | POST | `/api/web/runs` | `CreateRunRequest` | `201` 新运行 manifest |
 | POST | `/api/web/runs/import` | `ImportRunPackageRequest`，接受 ZIP 书卷包、SillyTavern JSON/PNG 角色卡或带 `target_run_id` 的 JSON 世界书 | `201` 运行 manifest，恢复角色卡书卷时保留 `entrypoint: "sillytavern"`；`400` 文件或参数无效，`404` 目标书卷不存在，`409` 独立世界书在预览后发生变化 |
 | POST | `/api/web/runs/import/sillytavern/preview` | `SillyTavernPreviewRequest` | `200` 导入预览，`400` 文件或参数无效，`404` 目标书卷不存在 |
-| POST | `/api/web/runs/{run_id}/control/stop` | 无 | `200` 停止后的运行 manifest |
+| POST | `/api/web/runs/{run_id}/control/stop` | 无 | `200` 停止请求确认的完整运行 manifest；任务退出前仍为 `running` |
 | POST | `/api/web/runs/{run_id}/stop` | 无 | 同上；旧 WebUI 兼容别名 |
 | DELETE | `/api/web/runs/{run_id}` | 无 | `200` 删除统计 |
 | POST | `/api/web/runs/{run_id}/refresh` | 无 | `200` 刷新后的运行 manifest |
+
+停止接口在任务存在时返回 `status=running`、`control.stop_requested=true`、`progress.stage=stopping`，并取消后台协程。调用方继续轮询书卷；所有子请求退出后才写入 `status=stopped`，并将 `stop_requested` 复位。已结束的书卷重复请求停止不会重启任务或改写终态。取消本机请求不保证服务商端已经停止计费。
 
 删除书卷时，Ktor 会先停止并等待蒸馏任务，再清理该书卷的会话及其后台任务。清理开始后，请求断开也会继续删除。
 
@@ -248,9 +250,12 @@ SillyTavern 角色卡支持传统 JSON、V2/V3 JSON 和带 `chara`/`ccv3` 元数
 | POST | `/api/web/runs/estimate` | `EstimateSamplingRequest` | `200` 抽样、调用量、token 与耗时估算 |
 | POST | `/api/web/runs/{run_id}/redistill` | `RestartRunRequest` | `200` 重蒸馏后的运行 manifest |
 | POST | `/api/web/runs/{run_id}/resume-distill` | 无 | `200` 恢复后的运行 manifest |
+| POST | `/api/web/runs/{run_id}/retry-relations` | 无 | `200` 只执行关系图生成的运行 manifest |
 | POST | `/api/web/runs/{run_id}/redistill/recommend` | `SuggestRedistillSegmentsRequest` | `200` 推荐原文片段 |
 
-旧蒸馏任务尚未退出或书卷正在删除时，重蒸馏与恢复请求返回 `400`。删除书卷会等待正在执行的蒸馏退出。
+旧蒸馏任务尚未退出（包括停止中）或书卷正在删除时，重蒸馏、恢复和关系图重试请求返回 `400`。删除书卷会等待正在执行的蒸馏退出。
+
+`resume-distill` 保留完整锁定名单，跳过 `progress.completed_characters` 中的人物；人物全部完成但关系图未完成时只运行关系阶段。人物与关系都完成时返回 `400`。`retry-relations` 要求已配置模型、存在可读正文且至少有两位锁定人物；只重新生成关系图，保留人物档案、完成/失败名单、质量记录及其他元数据。正文缺失时在切换运行状态之前拒绝。它不清空旧关系图；生成结果成功校验和落盘后才替换本轮涉及的关系。
 重蒸馏使用请求中的 `max_sentences`（20–300）和 `max_chars`（2,000–200,000）。重新选择已保存的同一段原文会复用文件，并将其设为本轮来源。
 
 估算请求：
@@ -497,6 +502,8 @@ preflight 阶段的冲突在 SSE 开始前返回 HTTP `409`，响应体包含 `c
 - `operation_id`、`turn_id`、`base_revision`、`transcript_count`。
 - `failure_code`、`failure_message`、`retryable`。
 - `completed` 时另含 `committed_revision`、当前轻量 `session` 和该 operation 的完整 `appended_transcript`。
+
+Android 客户端在请求前按会话保存已尝试发送的输入、原请求参数和 operation ID。失败后保留气泡，允许重发、编辑或删除；同一失败发送重试复用原 ID，不创建新一轮。重新打开时先查询本接口，不自动重发。确认已提交后移除本地暂存；结果未知时保留并继续核对。删除失败发送只影响本机暂存，不删除服务端已提交历史；暂存不随书卷包导出。没有收到 `complete` 的流结束视为结果待核对。
 
 正文提交后的派生工作使用 `derived-operations` 持久回执，状态包括 `PREPARED`、`PENDING`、`RUNNING`、`RETRY_WAIT`、`SUCCEEDED`、`FAILED`、`SUPERSEDED`、`CANCELLED`。`PREPARED` 仅在对应历史提交成功后激活为 `PENDING`；启动恢复会对账实际 transcript，未提交的 intent 不会执行。场景状态、世界记忆、长期记忆和原作索引分别记录 `DONE/FAILED/SKIPPED`，单类失败不会撤销正文。
 
@@ -1147,6 +1154,8 @@ API 2 还允许在 `execution.rules` 中组合事件、条件和动作链。规�
 ```
 
 常见终态为 `ready`、`failed`、`stopped`、`draft`。客户端应保留未知字段，以兼容运行进度、导入来源和 beta 元数据演进。
+
+蒸馏进度包含 `completed_characters`、`completed_count`、`total_characters`、`failed_characters`、`character_errors`（人物名到有限长度错误文案）、`graph_status`、`graph_error`。`graph_status` 为 `pending/running/complete/failed/stopped/skipped`；单人物任务无需关系图时为 `skipped`。`summary.characters_total` 始终为计划总人数，停止或失败不重置已完成数。部分失败但已有可用资料时仍为 `status=ready`，同时 `success=false`、`progress.stage=partial`、`summary.status_text=部分完成`。界面据此展示各阶段的恢复入口。`control.task` 为 `distill` 或 `relations`，后者表示单独关系阶段任务。
 
 ### 11.2 DialogueSession
 

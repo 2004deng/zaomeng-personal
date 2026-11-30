@@ -78,6 +78,20 @@ flowchart LR
 - `complete`：提交成功，携带轻量 session 和本轮 transcript 增量；
 - `failure`：失败信息及可重试标志。
 
+## 蒸馏生命周期与阶段恢复
+
+`DistillExecutor` 在同一书卷生命周期锁内注册任务，停止接口写入 `control.stop_requested=true` 并取消协程；任务仍保持 `status=running`、`progress.stage=stopping`。完成回调在子请求退出后写入 `stopped` 并释放任务槽，重蒸馏、恢复和删除复用该生命周期边界。模型降级、关系生成和可选质量检查继续传播协程取消。
+
+每个人物落盘后立即记录 `completed_characters` 并刷新索引，再执行可选质量检查。失败人物与错误分别保存在 `failed_characters`、`character_errors`；成功重试只清理对应人物的错误。收尾从持久检查点计算总数和完成数，保留其他人物、产物索引及质量元数据。`ready` 表示仍有可使用资料，不代表所有阶段成功；部分失败的 `success=false`、`progress.stage=partial`。
+
+关系图以独立 `graph_status` 和 `graph_error` 记录，可通过 `retry-relations` 单独执行；不重写人物档案或清空人物失败状态。恢复发现人物全部完成而关系图未完成时只执行关系阶段。进程重启会把失去内存任务的运行清单标为可恢复中断，运行中的关系阶段变成 `stopped`。
+
+## 聊天失败发送暂存
+
+`AppPreferencesRepository` 通过 DataStore 按 run/session 保存一条已尝试发送的 `PendingChatSend`。客户端在网络请求前持久化输入、operation ID、原请求开关和历史基线；没有通用草稿自动保存。暂存不可被另一次操作静默覆盖，成功或用户明确编辑/删除时只移除匹配 operation 的记录，删除会话/书卷时清理其暂存。
+
+打开会话后恢复失败气泡并查询原 operation 回执，不自动生成。结果未知时禁用重发和删除；确认失败后允许重发、编辑、删除；确认已提交时恢复该 operation 的结果并移除暂存。持有暂存时不以其他轮次的历史增长推断本次成功。流在没有 `complete` 的情况下结束也进入结果核对流程，不把 EOF 当成成功。
+
 ## 模型参数与上游兼容
 
 模型档案的 DTO 位于 `core/contracts`，持久化模型位于 `server/storage`；保存、连接测试和能力检测由 `SettingsManagementService` 编排，`ModelProfileEditorViewModel` 传递编辑中的相同参数。模型 Key 继续走安全存储，不进入档案响应。

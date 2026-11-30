@@ -192,7 +192,7 @@ class RunManagementService(
      * 对应 Python: run_service.stop_run()
      */
     fun stopRun(runId: String): JsonObject =
-        distillExecutor?.withRunLifecycle(runId) { markStopped(runId) } ?: markStopped(runId)
+        distillExecutor?.requestStop(runId) ?: markStopped(runId)
 
     private fun markStopped(runId: String): JsonObject {
         if (storageService.readRunManifest(runId) == null) {

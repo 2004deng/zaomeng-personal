@@ -68,6 +68,12 @@ class KtorRunOpsClient(
         },
     )
 
+    suspend fun retryRelations(runId: String): RunManifestDto = decodeRun(
+        request { endpoint ->
+            http.client.post("${endpoint.baseUrl.trimEnd('/')}/api/web/runs/$runId/retry-relations")
+        },
+    )
+
     suspend fun suggestRedistill(runId: String, request: SuggestRedistillSegmentsRequest): RedistillSuggestionsDto = decodeRedistill(
         request { endpoint ->
             http.client.post("${endpoint.baseUrl.trimEnd('/')}/api/web/runs/$runId/redistill/recommend") {

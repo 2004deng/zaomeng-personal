@@ -323,6 +323,27 @@ class RunDetailViewModel(
         }
     }
 
+    fun retryRelations() {
+        val snapshot = state.value
+        val run = snapshot.run ?: return
+        if (snapshot.redistilling || run.status == RUNNING_STATUS) return
+        mutableState.update { it.copy(redistilling = true, error = "", message = "") }
+        viewModelScope.launch {
+            try {
+                acceptRun(runs.retryRelations(runId))
+                mutableState.update { it.copy(message = "已开始单独重试关系图，人物档案已保留。") }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val recovered = queryRunAfterUnknown()?.takeIf { it.status == RUNNING_STATUS && it.control.task == "relations" }
+                if (recovered != null) acceptRun(recovered)
+                else mutableState.update { it.copy(error = error.message ?: "关系图重试失败。") }
+            } finally {
+                mutableState.update { it.copy(redistilling = false) }
+            }
+        }
+    }
+
     fun exportRun(includeDialogue: Boolean = true) = prepareExport {
         runs.exportRun(runId, cacheDir, includeDialogue = includeDialogue)
     }

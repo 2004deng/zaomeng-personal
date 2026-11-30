@@ -147,6 +147,7 @@ fun RunDetailScreen(
     var confirmStop by rememberSaveable { mutableStateOf(false) }
     var confirmRedistill by rememberSaveable { mutableStateOf(false) }
     var confirmResume by rememberSaveable { mutableStateOf(false) }
+    var confirmRetryRelations by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     var chooseExportFormat by rememberSaveable { mutableStateOf(false) }
     var confirmExport by rememberSaveable { mutableStateOf(false) }
@@ -164,20 +165,23 @@ fun RunDetailScreen(
         val persona = selectedAvatarPersona
         if (persona != null) avatarCropBytes = bytes
     }
-    var resumeAfterPermission by rememberSaveable { mutableStateOf(false) }
+    var permissionAction by rememberSaveable { mutableStateOf("redistill") }
     val requestNotificationPermission = rememberNotificationPermissionRequester { granted ->
         if (granted) {
-            if (resumeAfterPermission) viewModel.resumeUnfinishedCharacters()
-            else viewModel.redistillOriginalCharacters()
+            when (permissionAction) {
+                "resume" -> viewModel.resumeUnfinishedCharacters()
+                "relations" -> viewModel.retryRelations()
+                else -> viewModel.redistillOriginalCharacters()
+            }
         }
-        resumeAfterPermission = false
+        permissionAction = "redistill"
     }
     val fileExporter = rememberFileExporter(
         onSave = { sink -> viewModel.saveExportedPackage(sink) },
         onCancelled = { viewModel.cancelExportDestination() },
     )
     fun startOriginalRedistill() {
-        resumeAfterPermission = false
+        permissionAction = "redistill"
         if (distillationForeground.hasNotificationPermission()) {
             viewModel.redistillOriginalCharacters()
         } else {
@@ -186,10 +190,10 @@ fun RunDetailScreen(
     }
 
     fun startResumeDistill() {
-        resumeAfterPermission = true
+        permissionAction = "resume"
         if (distillationForeground.hasNotificationPermission()) {
             viewModel.resumeUnfinishedCharacters()
-            resumeAfterPermission = false
+            permissionAction = "redistill"
         } else {
             requestNotificationPermission()
         }
@@ -285,8 +289,24 @@ fun RunDetailScreen(
                     dismissText = "继续等待",
                     onDismiss = { confirmStop = false },
                     body = {
-                        Text("已经完成的人物资料会保留，当前步骤结束后停止。")
+                        Text("将取消当前生成并等待后台退出。已完成人物资料会保留，未完成部分可以稍后继续。")
                     },
+                )
+            }
+
+            if (confirmRetryRelations) {
+                CouiAlertDialog(
+                    onDismissRequest = { confirmRetryRelations = false },
+                    title = "单独重试关系图？",
+                    confirmText = "重试关系图",
+                    onConfirm = {
+                        confirmRetryRelations = false
+                        permissionAction = "relations"
+                        if (distillationForeground.hasNotificationPermission()) viewModel.retryRelations()
+                        else requestNotificationPermission()
+                    },
+                    dismissText = "取消",
+                    body = { Text("将沿用当前正文和人物名单调用模型生成关系图，已完成的人物档案会保留。") },
                 )
             }
 
@@ -541,6 +561,7 @@ fun RunDetailScreen(
                     state = state,
                     onDismissNotice = viewModel::dismissNotice,
                     onRetryExportDestination = viewModel::retryExportDestination,
+                    onRetryRelations = { confirmRetryRelations = true },
                     onStop = { confirmStop = true },
                     onResume = { confirmResume = true },
                     onRedistill = { confirmRedistill = true },
@@ -565,6 +586,7 @@ fun RunDetailScreen(
 @Composable
 private fun RunDetailContent(
     state: RunDetailUiState,
+    onRetryRelations: () -> Unit,
     onDismissNotice: () -> Unit,
     onRetryExportDestination: () -> Unit,
     onStop: () -> Unit,
@@ -594,6 +616,12 @@ private fun RunDetailContent(
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) { RunHero(run) }
 
+        if (run.needsDistillRecovery) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                DistillRecoveryCard(run, state.redistilling, onResume, onRetryRelations)
+            }
+        }
+
         if (state.error.isNotBlank() || state.message.isNotBlank()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 NoticeCard(
@@ -621,9 +649,9 @@ private fun RunDetailContent(
                         if (run.status == "running") {
                             item {
                                 ArrowPreference(
-                                    title = if (state.stopping) "正在停止…" else "停止蒸馏",
+                                    title = if (state.stopping || run.control.stopRequested) "正在停止…" else "停止蒸馏",
                                     onClick = onStop,
-                                    enabled = !state.stopping,
+                                    enabled = !state.stopping && !run.control.stopRequested,
                                 )
                             }
                         }
@@ -1616,6 +1644,8 @@ private fun statusCopy(status: String): String = when (status) {
 }
 
 private fun graphLabel(status: String): String = when (status) {
+    "pending" -> "未完成"
+    "skipped" -> "无需生成"
     "ready", "completed", "complete" -> "已完成"
     "running" -> "生成中"
     "failed" -> "失败"

@@ -35,8 +35,7 @@ import top.wkbin.zaomeng.data.api.ImportRunPackageRequest
  * 采样估算、共演空间、导出书卷包、重新蒸馏、恢复蒸馏、
  * 蒸馏片段推荐、刷新运行清单。
  *
- * 注意：Android 端蒸馏由 App 的 DistillationForegroundService 本地执行，
- * redistill/resume 仅负责把运行清单切换到 running 状态并返回。
+ * 蒸馏由内嵌后端 DistillExecutor 执行；Android 前台服务监控同一份任务状态。
  */
 class RunOperationsService(
     private val storage: StorageService,
@@ -447,7 +446,12 @@ class RunOperationsService(
         val completed = manifest["progress"]?.jsonObject?.get("completed_characters")?.jsonArray
             ?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty().toSet()
         val unfinished = locked.filterNot { it in completed }
-        if (unfinished.isEmpty()) throw IllegalArgumentException("所有锁定的角色都已经蒸馏完成。")
+        val graphStatus = manifest["progress"]?.jsonObject?.get("graph_status")?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (unfinished.isEmpty()) {
+            require(graphStatus !in setOf("complete", "skipped") && locked.size >= 2) { "所有人物和关系图都已经完成。" }
+        }
+        resolveCurrentSourceEntry(manifest)
+        val relationsOnly = unfinished.isEmpty()
         val updated = storage.updateRunManifest(runId) { latest ->
             // 锁内复核：期间可能已被另一请求启动。
             if (latest["status"]?.jsonPrimitive?.contentOrNull == "running") {
@@ -460,11 +464,30 @@ class RunOperationsService(
                 lockedCharacters = locked,
                 completedCharacters = latestCompleted,
                 now = nowIsoString(),
+                relationsOnly = relationsOnly,
             )
         }
         // Pass the complete plan back to the executor. It reads completed_characters and skips
         // materialized profiles, so resuming never loses the first part of a large batch.
-        distillExecutor.start(runId, locked)
+        distillExecutor.start(runId, locked, relationsOnly = relationsOnly)
+        updated
+    }
+
+    fun retryRelations(runId: String): JsonObject = distillExecutor.withRunLifecycle(runId) {
+        require(distillExecutor.isConfigured()) { "请先在设置中完成模型配置。" }
+        val manifest = storage.readRunManifest(runId) ?: throw NoSuchElementException("书卷不存在。")
+        require(!distillExecutor.isRunning(runId) && manifest["status"]?.jsonPrimitive?.contentOrNull != "running") {
+            "当前书卷仍在运行或停止中，请等待后台退出。"
+        }
+        val characters = manifest["locked_characters"].stringList()
+        require(characters.size >= 2) { "关系图至少需要两位锁定人物。" }
+        resolveCurrentSourceEntry(manifest)
+        val updated = storage.updateRunManifest(runId) { latest ->
+            buildResumedDistillManifest(latest, characters,
+                latest["progress"]?.jsonObject?.get("completed_characters").stringList().toSet(),
+                nowIsoString(), relationsOnly = true)
+        }
+        distillExecutor.start(runId, characters, relationsOnly = true)
         updated
     }
 
@@ -495,7 +518,11 @@ class RunOperationsService(
 
     private fun resolveCurrentSourceEntry(manifest: JsonObject): JsonObject {
         val sources = manifest["novel_sources"]?.jsonArray?.mapNotNull { runCatching { it.jsonObject }.getOrNull() }.orEmpty()
-        sources.asReversed().firstOrNull { it["source_path"]?.jsonPrimitive?.contentOrNull?.isNotBlank() == true }?.let { return it }
+        sources.asReversed().firstOrNull { it["source_path"]?.jsonPrimitive?.contentOrNull?.isNotBlank() == true }?.let { source ->
+            val path = source.getValue("source_path").jsonPrimitive.content
+            if (!storage.isFile(path.toPath())) throw NoSuchElementException("最近使用的小说正文已丢失，请重新选入对应正文。")
+            return source
+        }
         val novelPath = manifest["novel_path"]?.jsonPrimitive?.contentOrNull.orEmpty()
         if (novelPath.isNotBlank() && storage.isFile(novelPath.toPath())) {
             return buildJsonObject {
@@ -724,6 +751,7 @@ internal fun buildResumedDistillManifest(
     lockedCharacters: List<String>,
     completedCharacters: Set<String>,
     now: String,
+    relationsOnly: Boolean = false,
 ): JsonObject {
     val completedInPlan = lockedCharacters.filter(completedCharacters::contains)
     val unfinishedCount = lockedCharacters.size - completedInPlan.size
@@ -735,11 +763,14 @@ internal fun buildResumedDistillManifest(
         }
         put("locked_characters", buildJsonArray { lockedCharacters.forEach { add(JsonPrimitive(it)) } })
         put("status", "running")
+        put("success", false)
         put("updated_at", now)
         put("progress", buildJsonObject {
             manifest["progress"]?.jsonObject?.forEach { (key, value) -> put(key, value) }
             put("stage", "starting")
-            put("message", "已保留 ${completedInPlan.size} 名人物，继续蒸馏剩余 $unfinishedCount 名人物。")
+            put("message", if (relationsOnly) "只重新生成人物关系图，人物档案保持不变。" else "已保留 ${completedInPlan.size} 名人物，继续蒸馏剩余 $unfinishedCount 名人物。")
+            put("error", "")
+            put("last_error", "")
             put("current_character", "")
             put("completed_characters", buildJsonArray { completedInPlan.forEach { add(JsonPrimitive(it)) } })
             put("total_characters", lockedCharacters.size)
@@ -750,6 +781,7 @@ internal fun buildResumedDistillManifest(
         put("control", buildJsonObject {
             manifest["control"]?.jsonObject?.forEach { (key, value) -> put(key, value) }
             put("stop_requested", false)
+            put("task", if (relationsOnly) "relations" else "distill")
         })
         put("summary", buildJsonObject {
             manifest["summary"]?.jsonObject?.forEach { (key, value) -> put(key, value) }

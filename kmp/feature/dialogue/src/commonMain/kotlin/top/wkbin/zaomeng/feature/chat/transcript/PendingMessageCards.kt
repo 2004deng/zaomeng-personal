@@ -120,6 +120,7 @@ internal fun PendingUserMessageBubble(
     pending: PendingUserMessage,
     onRetry: () -> Unit,
     onEdit: () -> Unit,
+    onDelete: () -> Unit,
     onReconcile: () -> Unit,
     onRecover: () -> Unit,
     requiresRecovery: Boolean,
@@ -129,6 +130,7 @@ internal fun PendingUserMessageBubble(
             pending = pending,
             onRetry = onRetry,
             onEdit = onEdit,
+            onDelete = onDelete,
             onReconcile = onReconcile,
             onRecover = onRecover,
             requiresRecovery = requiresRecovery,
@@ -140,6 +142,7 @@ internal fun PendingUserMessageBubble(
             pending = pending,
             onRetry = onRetry,
             onEdit = onEdit,
+            onDelete = onDelete,
             onReconcile = onReconcile,
             onRecover = onRecover,
             requiresRecovery = requiresRecovery,
@@ -220,9 +223,15 @@ internal fun PendingUserMessageBubble(
                                     minWidth = 0.dp,
                                     textStyle = COUITheme.textStyles.bodyM,
                                 )
+                                TextButton(
+                                    text = "删除",
+                                    onClick = onDelete,
+                                    minWidth = 0.dp,
+                                    textStyle = COUITheme.textStyles.bodyM,
+                                )
                                 if (pending.retryable) {
                                     TextButton(
-                                        text = "重试",
+                                        text = "重新发送",
                                         onClick = onRetry,
                                         minWidth = 0.dp,
                                         textStyle = COUITheme.textStyles.bodyM,
@@ -257,6 +266,7 @@ internal fun PendingNarrationMessageCard(
     pending: PendingUserMessage,
     onRetry: () -> Unit,
     onEdit: () -> Unit,
+    onDelete: () -> Unit,
     onReconcile: () -> Unit,
     onRecover: () -> Unit,
     requiresRecovery: Boolean,
@@ -324,9 +334,15 @@ internal fun PendingNarrationMessageCard(
                                     minWidth = 0.dp,
                                     textStyle = COUITheme.textStyles.bodyM,
                                 )
+                                TextButton(
+                                    text = "删除",
+                                    onClick = onDelete,
+                                    minWidth = 0.dp,
+                                    textStyle = COUITheme.textStyles.bodyM,
+                                )
                                 if (pending.retryable) {
                                     TextButton(
-                                        text = "重试",
+                                        text = "重新发送",
                                         onClick = onRetry,
                                         minWidth = 0.dp,
                                         textStyle = COUITheme.textStyles.bodyM,
@@ -362,6 +378,7 @@ internal fun PendingDirectorInstructionCard(
     pending: PendingUserMessage,
     onRetry: () -> Unit,
     onEdit: () -> Unit,
+    onDelete: () -> Unit,
     onReconcile: () -> Unit,
     onRecover: () -> Unit,
     requiresRecovery: Boolean,
@@ -444,9 +461,15 @@ internal fun PendingDirectorInstructionCard(
                                     minWidth = 0.dp,
                                     textStyle = COUITheme.textStyles.bodyM,
                                 )
+                                TextButton(
+                                    text = "删除",
+                                    onClick = onDelete,
+                                    minWidth = 0.dp,
+                                    textStyle = COUITheme.textStyles.bodyM,
+                                )
                                 if (pending.retryable) {
                                     TextButton(
-                                        text = "重试",
+                                        text = "重新发送",
                                         onClick = onRetry,
                                         minWidth = 0.dp,
                                         textStyle = COUITheme.textStyles.bodyM,

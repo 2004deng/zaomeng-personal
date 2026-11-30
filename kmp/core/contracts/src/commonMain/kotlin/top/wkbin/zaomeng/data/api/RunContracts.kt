@@ -51,6 +51,17 @@ data class RunManifestDto(
     val isTerminal: Boolean
         get() = status in setOf("ready", "failed", "stopped", "draft", "pending")
 
+    val unfinishedCharacters: List<String>
+        get() = lockedCharacters.distinct().filterNot { it in progress.completedCharacters }
+
+    val relationGraphStatus: String get() = progress.graphStatus.ifBlank { summary.graphStatus }
+
+    val needsDistillRecovery: Boolean
+        get() = !isSillyTavernCharacterCard && lockedCharacters.isNotEmpty() && status != "running" &&
+            (status != "ready" || progress.totalCharacters > 0 || progress.completedCharacters.isNotEmpty() ||
+                progress.failedCharacters.isNotEmpty() || relationGraphStatus.isNotBlank()) &&
+            (unfinishedCharacters.isNotEmpty() || (lockedCharacters.size >= 2 && relationGraphStatus !in setOf("complete", "skipped", "")))
+
     val isInterrupted: Boolean
         get() = status == "stopped" &&
             progress.stage == "interrupted" &&
@@ -173,6 +184,9 @@ data class RunProgressDto(
     val message: String = "",
     @SerialName("current_character") val currentCharacter: String = "",
     @SerialName("completed_characters") val completedCharacters: List<String> = emptyList(),
+    @SerialName("failed_characters") val failedCharacters: List<String> = emptyList(),
+    @SerialName("character_errors") val characterErrors: Map<String, String> = emptyMap(),
+    @SerialName("graph_error") val graphError: String = "",
     @SerialName("total_characters") val totalCharacters: Int = 0,
     @SerialName("completed_count") val completedCount: Int = 0,
     @SerialName("graph_status") val graphStatus: String = "",
@@ -194,6 +208,7 @@ data class RunTimingDto(
 
 @Serializable
 data class RunControlDto(
+    val task: String = "distill",
     @SerialName("stop_requested") val stopRequested: Boolean = false,
     @SerialName("interrupted_at") val interruptedAt: String = "",
     @SerialName("interruption_reason") val interruptionReason: String = "",

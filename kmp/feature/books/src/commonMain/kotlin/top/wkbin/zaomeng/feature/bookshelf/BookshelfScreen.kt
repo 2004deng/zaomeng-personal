@@ -19,6 +19,10 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import top.wkbin.zaomeng.ui.coui.CouiAlertDialog
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -148,6 +152,15 @@ private fun ReadyBookshelf(
     modifier: Modifier = Modifier,
 ) {
     val visibleRuns = state.runs
+    var confirmStopAll by rememberSaveable { mutableStateOf(false) }
+    if (confirmStopAll) CouiAlertDialog(
+        onDismissRequest = { confirmStopAll = false },
+        title = "停止全部蒸馏？",
+        confirmText = "停止全部",
+        onConfirm = { confirmStopAll = false; onStopAll() },
+        dismissText = "继续等待",
+        body = { Text("将停止当前运行的蒸馏任务，并等待后台退出。已完成的人物资料会保留。") },
+    )
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 320.dp),
         modifier = modifier.fillMaxSize(),
@@ -168,8 +181,8 @@ private fun ReadyBookshelf(
             item(span = { GridItemSpan(maxLineSpan) }) {
                 ActiveDistillationTasksCard(
                     runs = activeRuns,
-                    stopping = state.stoppingTasks,
-                    onStopAll = onStopAll,
+                    stopping = state.stoppingTasks || activeRuns.all { it.control.stopRequested },
+                    onStopAll = { confirmStopAll = true },
                 )
             }
         }
@@ -269,7 +282,7 @@ private fun RecoveredDistillationCard(
                         if (resuming) {
                             CircularProgressIndicator(strokeWidth = 2.dp, size = 16.dp)
                         } else {
-                            Text("继续蒸馏", style = COUITheme.textStyles.buttonM)
+                            Text(if (run.control.task == "relations" || run.unfinishedCharacters.isEmpty()) "继续关系图" else "继续蒸馏", style = COUITheme.textStyles.buttonM)
                         }
                     }
                 }

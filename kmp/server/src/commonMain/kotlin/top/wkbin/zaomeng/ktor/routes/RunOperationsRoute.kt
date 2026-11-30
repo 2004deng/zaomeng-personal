@@ -107,6 +107,11 @@ fun Route.runOperationsRoutes(service: RunOperationsService) {
         runOpsCall(call) { service.resumeDistill(runId) }
     }
 
+    post("/api/web/runs/{run_id}/retry-relations") {
+        val runId = call.parameters["run_id"].orEmpty()
+        runOpsCall(call) { service.retryRelations(runId) }
+    }
+
     // POST /api/web/runs/{run_id}/redistill/recommend
     post("/api/web/runs/{run_id}/redistill/recommend") {
         val runId = call.parameters["run_id"].orEmpty()

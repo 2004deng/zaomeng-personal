@@ -149,7 +149,7 @@ internal fun ComposerStatusBar(
                         )
                     } else {
                         TextButton(
-                            text = "编辑消息",
+                            text = "删除失败消息",
                             onClick = onDiscardRetry,
                             enabled = !state.recovering,
                             minWidth = ButtonDefaults.MinWidthSmall,

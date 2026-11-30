@@ -1,5 +1,8 @@
 package top.wkbin.zaomeng.ktor.services
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -69,6 +72,7 @@ class ProfileRepairService(
             runCatching {
                 generateChanges(character, fields, issues, repairFields, evidenceByField)
             }.onFailure { error ->
+                if (error is CancellationException) throw error
                 PlatformLog.w(TAG, "Profile repair proposal failed for $character: ${error.message}")
             }.getOrDefault(emptyList())
         }
@@ -93,6 +97,7 @@ class ProfileRepairService(
             changes = changes,
         )
         val report = buildQualityReport(character, fields, issues, evidenceCoverage, confidence, changes.size)
+        currentCoroutineContext().ensureActive()
         writeArtifacts(runDir, novelId, character, proposal, report)
         return ProfileRepairResult(proposal, report)
     }

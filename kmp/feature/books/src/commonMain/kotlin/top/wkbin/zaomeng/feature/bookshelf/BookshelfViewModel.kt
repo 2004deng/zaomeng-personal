@@ -10,6 +10,8 @@ import top.wkbin.zaomeng.data.api.RunManifestDto
 import top.wkbin.zaomeng.platform.DistillationForeground
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,6 +59,7 @@ class BookshelfViewModel(
     val state: StateFlow<BookshelfUiState> = mutableState.asStateFlow()
 
     private var loadJob: Job? = null
+    private var pollingJob: Job? = null
     private var modelConfigurationJob: Job? = null
 
     init {
@@ -150,7 +153,8 @@ class BookshelfViewModel(
         viewModelScope.launch {
             mutableState.update { it.copy(resumingRecoveredRunId = runId, error = "") }
             try {
-                val updated = runs.resumeDistill(runId)
+                val recovered = state.value.recoveredRuns.first { it.runId == runId }
+                val updated = if (recovered.control.task == "relations" || recovered.unfinishedCharacters.isEmpty()) runs.retryRelations(runId) else runs.resumeDistill(runId)
                 if (updated.status != RUNNING_STATUS) {
                     mutableState.update {
                         it.copy(
@@ -208,13 +212,18 @@ class BookshelfViewModel(
         if (runningIds.isEmpty() || state.value.stoppingTasks) return
         viewModelScope.launch {
             mutableState.update { it.copy(stoppingTasks = true, error = "") }
-            distillationForeground.stopAll()
             try {
-                val stopped = runningIds.map { runs.stopRun(it) }
+                val errors = mutableListOf<String>()
+                val stopped = runningIds.mapNotNull { id ->
+                    try { runs.stopRun(id) }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (error: Exception) { errors += error.message ?: "停止请求失败"; null }
+                }
                 mutableState.update { current ->
                     current.copy(
                         runs = current.runs.map { run -> stopped.firstOrNull { it.runId == run.runId } ?: run },
                         stoppingTasks = false,
+                        error = errors.joinToString("；"),
                     )
                 }
             } catch (cancelled: CancellationException) {
@@ -244,6 +253,13 @@ class BookshelfViewModel(
                 val recovered = recoverableRuns(runList, dismissed)
                 if (runList.any { it.status == RUNNING_STATUS }) {
                     distillationForeground.start()
+                    if (pollingJob?.isActive != true) pollingJob = viewModelScope.launch {
+                        while (isActive) {
+                            delay(2_000)
+                            if (state.value.runs.none { it.status == RUNNING_STATUS }) break
+                            loadRuns(manualRefresh = true)
+                        }
+                    }
                 }
                 mutableState.update {
                     it.copy(
@@ -288,7 +304,7 @@ internal fun filterBookshelfRuns(state: BookshelfUiState): List<RunManifestDto> 
         BookshelfFilter.Ready -> { run -> run.status == "ready" }
         BookshelfFilter.Running -> { run -> run.status == "running" }
         BookshelfFilter.Draft -> { run -> run.status == "draft" || run.status == "pending" }
-        BookshelfFilter.NeedsAttention -> { run -> run.status == "failed" || run.status == "stopped" }
+        BookshelfFilter.NeedsAttention -> { run -> run.status == "failed" || run.status == "stopped" || run.needsDistillRecovery }
     }
     val filtered = state.runs.filter { run ->
         statusMatches(run) && (

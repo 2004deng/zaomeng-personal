@@ -123,6 +123,7 @@ data class ChatUiState(
     val sendOutcomeUnknown: Boolean = false,
     val sendBaselineTranscript: List<TranscriptItemDto>? = null,
     val failedOperationId: String = "",
+    val retainedSend: top.wkbin.zaomeng.data.preferences.PendingChatSend? = null,
     val failedMessage: String = "",
     val failedMessageKind: String = "dialogue",
     val failedSpeakerOverride: String = "",

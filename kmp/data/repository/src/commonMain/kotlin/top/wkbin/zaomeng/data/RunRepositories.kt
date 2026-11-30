@@ -260,6 +260,10 @@ class RunRepositoryImpl(
         ktorRunOps.resumeDistill(runId)
     }
 
+    override suspend fun retryRelations(runId: String): RunManifestDto = repositoryRequest {
+        ktorRunOps.retryRelations(runId)
+    }
+
     override suspend fun redistill(
         runId: String,
         characters: List<String>,

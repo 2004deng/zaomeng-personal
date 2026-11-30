@@ -61,6 +61,7 @@ class ChatViewModel(
         updateState = { transform -> mutableState.update(transform) },
     )
     private val streamEngine = ChatStreamEngine(
+        pendingSends = preferencesRepository,
         dialogue = dialogue,
         sessions = sessions,
         scope = viewModelScope,
@@ -188,11 +189,22 @@ class ChatViewModel(
                     // 偏好写入失败不应阻断聊天加载。
                 }
                 val plugins = loadChatPlugins()
+                val retained = preferencesRepository.getPendingChatSend(normalizedRunId, normalizedSessionId)
                 updateLoadState(requestId, normalizedRunId, normalizedSessionId) {
                     it.copy(
                         loading = false,
                         refreshing = false,
                         session = session,
+                        retainedSend = retained,
+                        failedOperationId = retained?.operationId ?: it.failedOperationId,
+                        failedMessage = retained?.message ?: it.failedMessage,
+                        failedMessageKind = retained?.messageKind ?: it.failedMessageKind,
+                        failedSpeakerOverride = retained?.speakerOverride ?: it.failedSpeakerOverride,
+                        sendOutcomeUnknown = retained != null || it.sendOutcomeUnknown,
+                        pendingUserMessage = retained?.let { send -> PendingUserMessage(
+                            send.operationId, send.message, send.messageKind, send.speakerOverride,
+                            PendingUserMessageStatus.OutcomeUnknown, "已保留上次发送，正在核对结果",
+                        ) } ?: it.pendingUserMessage,
                         earlierNextOffset = session.transcript.size.takeIf { it < session.transcriptCount },
                         runSessions = loaded.runSessions,
                         avatarBytes = loaded.avatarBytes,
@@ -206,6 +218,7 @@ class ChatViewModel(
                         error = "",
                     )
                 }
+                if (retained != null) reconcileUnknownSend()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -506,6 +519,10 @@ class ChatViewModel(
             mutableState.update { it.copy(error = "先核对上一次发送结果，再继续聊天。") }
             return
         }
+        if (snapshot.failedOperationId.isNotBlank()) {
+            mutableState.update { it.copy(error = "请先重新发送、编辑或删除上一条失败消息。") }
+            return
+        }
         val message = snapshot.draft.trim()
         if (message.isBlank()) {
             mutableState.update { it.copy(error = "先写点什么，再把这一句送进故事。") }
@@ -539,7 +556,8 @@ class ChatViewModel(
         val pending = snapshot.pendingUserMessage
         if (
             snapshot.failedOperationId.isBlank() || snapshot.failedMessage.isBlank() ||
-            snapshot.sending || snapshot.recovering || snapshot.sendOutcomeUnknown ||
+            snapshot.loading || snapshot.refreshing || snapshot.sending || snapshot.recovering || snapshot.sendOutcomeUnknown ||
+            snapshot.toolBusy.isNotBlank() || snapshot.session?.status != "ready" ||
             pending?.status != PendingUserMessageStatus.Failed || !pending.retryable
         ) return
         streamEngine.start(
@@ -551,26 +569,41 @@ class ChatViewModel(
         )
     }
 
-    fun discardFailedSend() {
+    fun editFailedSend() = resolveFailedSend(edit = true)
+
+    fun discardFailedSend() = resolveFailedSend(edit = false)
+
+    private fun resolveFailedSend(edit: Boolean) {
         val snapshot = state.value
-        if (
-            snapshot.sending || snapshot.recovering || snapshot.sendOutcomeUnknown ||
-            snapshot.failedOperationId.isBlank() || snapshot.session?.status != "ready"
-        ) {
-            return
-        }
-        mutableState.update {
-            it.copy(
-                failedOperationId = "",
-                failedMessage = "",
-                failedSpeakerOverride = "",
-                sendBaselineTranscript = null,
-                pendingUserMessage = null,
-                draft = snapshot.failedMessage,
-                draftSpeakerOverride = snapshot.failedSpeakerOverride,
-                error = "",
-                notice = "已保留输入，可以修改后重新发送。",
-            )
+        if (snapshot.loading || snapshot.refreshing || snapshot.sending || snapshot.recovering ||
+            snapshot.sendOutcomeUnknown || snapshot.failedOperationId.isBlank() ||
+            snapshot.pendingUserMessage?.status != PendingUserMessageStatus.Failed ||
+            snapshot.session?.status != "ready"
+        ) return
+        mutableState.update { it.copy(recovering = true) }
+        viewModelScope.launch {
+            try {
+                preferencesRepository.removePendingChatSend(snapshot.runId, snapshot.sessionId, snapshot.failedOperationId)
+                mutableState.update { current ->
+                    if (current.runId != snapshot.runId || current.sessionId != snapshot.sessionId ||
+                        current.failedOperationId != snapshot.failedOperationId) current
+                    else current.copy(
+                        recovering = false, failedOperationId = "", failedMessage = "", failedSpeakerOverride = "",
+                        retainedSend = null, sendBaselineTranscript = null, pendingUserMessage = null,
+                        draft = if (edit) snapshot.failedMessage else current.draft,
+                        draftSpeakerOverride = if (edit) snapshot.failedSpeakerOverride else current.draftSpeakerOverride,
+                        messageKind = if (edit) snapshot.failedMessageKind else current.messageKind,
+                        error = "", notice = if (edit) "已保留输入，可以修改后重新发送。" else "已删除这条未发送的消息。",
+                    )
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                mutableState.update { current ->
+                    if (current.runId == snapshot.runId && current.sessionId == snapshot.sessionId)
+                        current.copy(recovering = false, error = "未能处理失败消息，内容已保留：${error.message}")
+                    else current
+                }
+            }
         }
     }
 
@@ -599,7 +632,17 @@ class ChatViewModel(
                     snapshot.sessionId,
                     force = true,
                 )
-                val baseline = snapshot.sendBaselineTranscript.orEmpty()
+                if (snapshot.retainedSend != null) {
+                    updateRecoveryState(requestId, snapshot) { it.copy(
+                        recovering = false,
+                        session = recovered.copy(transcript = recovered.transcript.ifEmpty { it.session?.transcript.orEmpty() }),
+                        sendOutcomeUnknown = true,
+                        pendingUserMessage = it.pendingUserMessage?.copy(status = PendingUserMessageStatus.OutcomeUnknown),
+                    ) }
+                    reconcileUnknownSend()
+                    return@launch
+                }
+                val baseline = snapshot.sendBaselineTranscript ?: snapshot.session?.transcript.orEmpty()
                 val baselineCount = snapshot.session.transcriptCount
                 val committedAppend = if (snapshot.sendBaselineTranscript != null) {
                     // recover 返回全量 transcript：以权威 count（发送前）判断是否新增
@@ -613,6 +656,7 @@ class ChatViewModel(
                 }
                 val responseWasCommitted = committedAppend.isNotEmpty()
                 val resolved = recovered.status == "ready"
+                if (responseWasCommitted) preferencesRepository.removePendingChatSend(snapshot.runId, snapshot.sessionId, snapshot.failedOperationId)
                 updateRecoveryState(requestId, snapshot) {
                     it.copy(
                         recovering = false,
@@ -630,6 +674,7 @@ class ChatViewModel(
                         // 未提交时保留失败操作标识：气泡已经显示为"可重试"，
                         // 清空它会让重试/编辑按钮点击后静默无反应。
                         failedOperationId = if (resolved && responseWasCommitted) "" else it.failedOperationId,
+                        retainedSend = if (resolved && responseWasCommitted) null else it.retainedSend,
                         failedMessage = if (resolved && responseWasCommitted) "" else it.failedMessage,
                         failedSpeakerOverride = if (resolved && responseWasCommitted) "" else it.failedSpeakerOverride,
                         pendingUserMessage = when {
@@ -693,7 +738,7 @@ class ChatViewModel(
                 } else {
                     null
                 }
-                val baseline = snapshot.sendBaselineTranscript.orEmpty()
+                val baseline = snapshot.sendBaselineTranscript ?: snapshot.session?.transcript.orEmpty()
                 if (operation?.status == "completed" && operation.session != null) {
                     val completedSession = requireNotNull(operation.session)
                     val baseMismatch = operation.baseRevision != 0L &&
@@ -720,6 +765,7 @@ class ChatViewModel(
                             transcriptCount = operation.transcriptCount,
                         )
                     }
+                    preferencesRepository.removePendingChatSend(snapshot.runId, snapshot.sessionId, snapshot.failedOperationId)
                     updateRecoveryState(requestId, snapshot) {
                         it.copy(
                             recovering = false,
@@ -729,6 +775,7 @@ class ChatViewModel(
                             sendOutcomeUnknown = false,
                             sendBaselineTranscript = null,
                             failedOperationId = "",
+                            retainedSend = null,
                             failedMessage = "",
                             failedSpeakerOverride = "",
                             pendingUserMessage = null,
@@ -789,6 +836,25 @@ class ChatViewModel(
                     snapshot.sessionId,
                     includeTranscript = false,
                 )
+                val retained = snapshot.retainedSend
+                if (retained != null) {
+                    val unchanged = refreshed.status == "ready" && (
+                        if (retained.baselineRevision != 0L) refreshed.revision == retained.baselineRevision
+                        else refreshed.transcriptCount == retained.baselineCount
+                    )
+                    updateRecoveryState(requestId, snapshot) { it.copy(
+                        recovering = false,
+                        session = refreshed.copy(transcript = it.session?.transcript.orEmpty()),
+                        sendOutcomeUnknown = !unchanged,
+                        pendingUserMessage = it.pendingUserMessage?.copy(
+                            status = if (unchanged) PendingUserMessageStatus.Failed else PendingUserMessageStatus.OutcomeUnknown,
+                            statusText = if (unchanged) "本次发送尚未提交，可以重新发送或删除" else "未找到本次回执，结果仍需核对；内容已保留",
+                            retryable = unchanged,
+                        ),
+                        error = if (unchanged) "" else "发送结果尚未确认，请稍后核对。",
+                    ) }
+                    return@launch
+                }
                 val baselineCount = snapshot.session?.transcriptCount ?: baseline.size
                 val committedAppend = if (snapshot.sendBaselineTranscript != null) {
                     streamEngine.resolveCommittedAppend(
