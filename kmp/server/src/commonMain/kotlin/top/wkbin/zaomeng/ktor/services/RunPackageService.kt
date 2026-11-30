@@ -88,6 +88,7 @@ class RunPackageService(private val storage: StorageService) {
             val rewritten = SillyTavernImport.restorePackagedCardOrigin(storage, imported)
             storage.writeTextAtomically(manifestFile, json.encodeToString(JsonObject.serializer(), rewritten))
             rewriteSessionRunIds(target, newRunId)
+            FactCorrectionService(storage).remapImportedDocument(newRunId)
             return rewritten
         } catch (error: Throwable) {
             if (ownsTarget) storage.deleteRecursively(target)

@@ -39,7 +39,16 @@ class WorldMemoryService(private val storage: StorageService) {
         "environment_change" to "setting",
     )
 
-    fun get(runId: String): WorldMemoryDto = decode(read(runId))
+    /** No session means book-wide corrections only; a session adds its isolated branch overlay. */
+    fun get(runId: String, sessionId: String? = null): WorldMemoryDto {
+        val run = factCorrectionId(runId, "书卷ID")
+        val session = sessionId?.let {
+            val id = factCorrectionId(it, "会话ID")
+            requireFactCorrectionSession(storage, run, id)
+        }
+        val payload = read(run)
+        return decode(FactCorrectionService(storage).projection(run, sessionId).projectWorldMemory(payload, session))
+    }
 
     fun saveFact(runId: String, factId: String, request: SaveWorldFactRequest): WorldFactDto {
         require(request.summary.isNotBlank()) { "Fact summary must not be empty." }

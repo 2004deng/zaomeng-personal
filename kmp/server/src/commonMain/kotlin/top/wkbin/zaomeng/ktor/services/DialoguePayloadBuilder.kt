@@ -41,6 +41,7 @@ class DialoguePayloadBuilder(
 ) {
     private val originalKnowledge = OriginalKnowledgeService(storage)
     private val longTermMemory = LongTermMemoryService(storage)
+    private val factCorrections = FactCorrectionService(storage)
     private data class TurnContextSources(
         val personaContexts: List<Map<String, Any?>>,
         val relationExcerpt: String,
@@ -504,7 +505,11 @@ class DialoguePayloadBuilder(
     }
 
     /** 读取 world_memory.json 的 facts → world_facts（对齐 Python _compact_memory_context：≤18 条、字段截断）。 */
-    private fun loadWorldFacts(runId: String, session: JsonObject? = null): List<Map<String, Any?>> {
+    private fun loadWorldFacts(
+        runId: String,
+        session: JsonObject? = null,
+        corrections: FactCorrectionProjection = EmptyFactCorrectionProjection,
+    ): List<Map<String, Any?>> {
         val file = storage.getRunDirectory(runId) / "world_memory.json"
         if (!storage.isFile(file)) return emptyList()
         // 按 mtime 缓存解析+排序结果（world_memory 只在写入时变化）
@@ -512,6 +517,7 @@ class DialoguePayloadBuilder(
             loadWorldFactsUncached(file)
         }
         return filterWorldFactsForSession(runId, facts, session)
+            .filterNot(corrections::excludesWorldFact)
             .sortedBy { it["locked"] != true }
             .take(DialoguePromptRules.WORLD_FACT_LIMIT)
     }
@@ -538,6 +544,7 @@ class DialoguePayloadBuilder(
                 "locked" to (obj["locked"]?.jsonPrimitive?.contentOrNull == "true" || obj["locked"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() == true),
                 "source_session_id" to obj["source_session_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 "source_turn_id" to obj["source_turn_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                "source_key" to obj["source_key"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             )
         }
         // Python：locked 优先排序；分支过滤后再截断，避免未来事实占满前 18 条。
@@ -587,11 +594,13 @@ class DialoguePayloadBuilder(
         worldFacts: List<Map<String, Any?>>,
         query: String,
         participants: List<String>,
+        corrections: FactCorrectionProjection = EmptyFactCorrectionProjection,
     ): List<Map<String, Any?>> {
         val ledger = session["consistency_monitor"]?.jsonObject
             ?.get("knowledge_ledger")?.jsonArray.orEmpty()
             .mapNotNull { raw ->
                 val item = runCatching { raw.jsonObject }.getOrNull() ?: return@mapNotNull null
+                if (corrections.excludesKnowledge(item)) return@mapNotNull null
                 val fact = (item["fact"] ?: item["summary"] ?: item["secret"])
                     ?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 if (fact.isBlank()) return@mapNotNull null
@@ -660,10 +669,14 @@ class DialoguePayloadBuilder(
     }
 
     /** 读取 session manifest 的 memory_ledger → controlled_memories（对齐 Python：≤20 条、text ≤500）。 */
-    private fun loadControlledMemories(session: JsonObject): List<Map<String, Any?>> {
+    private fun loadControlledMemories(
+        session: JsonObject,
+        corrections: FactCorrectionProjection = EmptyFactCorrectionProjection,
+    ): List<Map<String, Any?>> {
         val ledger = session["memory_ledger"]?.jsonArray ?: return emptyList()
         return ledger.mapNotNull { item ->
             val obj = item.jsonObject
+            if (corrections.excludesMemory(obj["memory_id"]?.jsonPrimitive?.contentOrNull.orEmpty())) return@mapNotNull null
             if (obj["enabled"]?.jsonPrimitive?.contentOrNull == "false") return@mapNotNull null
             val rawText = obj["text"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             if (rawText.isEmpty()) return@mapNotNull null
@@ -876,6 +889,7 @@ class DialoguePayloadBuilder(
 
         val runId = runManifest["run_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val sessionId = session["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val corrections = factCorrections.projection(runId, sessionId.takeIf(String::isNotBlank))
         val historyCount = sessionTranscriptCount(session)
         val messageCount = historyCount + if (countsCurrentInput && message.isNotBlank()) 1 else 0
         val worldBookGenerationType = generationType ?: if (!countsCurrentInput && historyCount > 0) {
@@ -917,7 +931,7 @@ class DialoguePayloadBuilder(
                 }
             }
             val world = async(platformIoDispatcher) {
-                val nativeFacts = loadWorldFacts(runId, session)
+                val nativeFacts = loadWorldFacts(runId, session, corrections)
                 val worldFile = root / SillyTavernImport.WORLD_BOOK
                 val card = storedCard.await()
                 val standalone = if (storage.isFile(worldFile)) {
@@ -1024,6 +1038,7 @@ class DialoguePayloadBuilder(
             worldFacts = worldFacts.filter { it["world_book_position"] == null },
             query = message,
             participants = participants,
+            corrections = corrections,
         )
         val originalSourceContext = contextSources.originalSourceContext
         val retrievedMemories = contextSources.retrievedMemories
@@ -1031,7 +1046,7 @@ class DialoguePayloadBuilder(
         val memoryContext = mapOf(
             "session_summary" to (promptSummaries?.first ?: emptyMap<String, Any?>()),
             "archived_summary" to (promptSummaries?.second ?: emptyMap<String, Any?>()),
-            "controlled_memories" to loadControlledMemories(session),
+            "controlled_memories" to loadControlledMemories(session, corrections),
             "world_facts" to worldFacts,
             "retrieved_memories" to retrievedMemories,
             "scene_progress" to sceneProgress,
@@ -1211,6 +1226,7 @@ class DialoguePayloadBuilder(
             "world_book_matches" to injectedLore,
             WorldBookTiming.DELTA to worldBookTiming.finish(injectedLore),
             "original_source_context" to originalSourceContext,
+            "fact_corrections" to corrections.promptFacts(),
             "knowledge_context" to knowledgeContext,
             "scene_progress" to sceneProgress,
             "persona_contexts" to personaContexts,
@@ -1434,7 +1450,10 @@ class DialoguePayloadBuilder(
             .firstOrNull { it["role"]?.toString() == "user" }
             ?.get("message")?.toString().orEmpty()
         val sceneProgress = loadCanonicalSceneProgress(session)
+        val correctionRunId = runManifest["run_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val corrections = factCorrections.projection(correctionRunId, session["session_id"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank))
         return mapOf(
+            "fact_corrections" to corrections.promptFacts(),
             "mode" to (session["mode"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()),
             "participants" to participants,
             "scene_progress" to sceneProgress,
@@ -1454,9 +1473,11 @@ class DialoguePayloadBuilder(
                 worldFacts = loadWorldFacts(
                     runManifest["run_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     session,
+                    corrections,
                 ),
                 query = "",
                 participants = participants,
+                corrections = corrections,
             ),
             "history" to history,
             "input" to emptyMap<String, Any?>(),

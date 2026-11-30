@@ -221,7 +221,7 @@ class RunOperationsService(
                 } else {
                     // 不携带会话时：对话目录与对话派生的时间线/剧情事实（world_memory.json）都不导出
                     if (childRelative == "dialogue" || (childRelative.startsWith("dialogue/") && !includeDialogue)) return@forEach
-                    if (childRelative == "world_memory.json" && !includeDialogue) return@forEach
+                    if (childRelative in setOf("world_memory.json", "fact_corrections.json") && !includeDialogue) return@forEach
                     entries += ZipEntryData("run/$childRelative", storage.readBytes(file))
                 }
             }

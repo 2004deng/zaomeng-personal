@@ -15,7 +15,7 @@ import top.wkbin.zaomeng.ktor.services.WorldMemoryService
 
 fun Route.worldMemoryRoutes(service: WorldMemoryService) {
     get("/api/web/runs/{run_id}/world-memory") {
-        worldMemoryCall { runId -> call.respond(service.get(runId)) }
+        worldMemoryCall { runId -> call.respond(service.get(runId, call.request.queryParameters["session_id"])) }
     }
     post("/api/web/runs/{run_id}/world-memory/facts") {
         worldMemoryCall { runId -> call.respond(HttpStatusCode.Created, service.saveFact(runId, "", call.receive<SaveWorldFactRequest>())) }

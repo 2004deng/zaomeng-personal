@@ -204,6 +204,34 @@ class KtorDialogueClient(
             http.client.post("${endpoint.baseUrl.trimEnd('/')}/api/web/runs/$runId/dialogue/sessions/$sessionId/memory-quality/merge-duplicates")
         }.body()
 
+    suspend fun previewFactCorrection(
+        runId: String,
+        sessionId: String,
+        payload: PreviewFactCorrectionRequest,
+    ): FactCorrectionPreviewDto = request { endpoint ->
+        http.client.post("${endpoint.baseUrl.trimEnd('/')}/api/web/runs/$runId/dialogue/sessions/$sessionId/fact-corrections/preview") {
+            setBody(payload)
+        }
+    }.body()
+
+    suspend fun listFactCorrections(runId: String, sessionId: String): FactCorrectionsResponse = request { endpoint ->
+        http.client.get("${endpoint.baseUrl.trimEnd('/')}/api/web/runs/$runId/dialogue/sessions/$sessionId/fact-corrections")
+    }.body()
+
+    suspend fun saveFactCorrection(
+        runId: String,
+        sessionId: String,
+        payload: SaveFactCorrectionRequest,
+    ): FactCorrectionDto = request { endpoint ->
+        http.client.post("${endpoint.baseUrl.trimEnd('/')}/api/web/runs/$runId/dialogue/sessions/$sessionId/fact-corrections") {
+            setBody(payload)
+        }
+    }.body()
+
+    suspend fun undoFactCorrection(runId: String, sessionId: String, correctionId: String): FactCorrectionDto = request { endpoint ->
+        http.client.post("${endpoint.baseUrl.trimEnd('/')}/api/web/runs/$runId/dialogue/sessions/$sessionId/fact-corrections/$correctionId/undo")
+    }.body()
+
     suspend fun switchScene(
         runId: String,
         sessionId: String,

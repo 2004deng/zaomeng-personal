@@ -46,6 +46,17 @@ JVM 目标保留下来供 `jvmTest` 回归测试使用，不产出桌面分发�
 
 APK 输出在 `app/androidApp/build/outputs/apk/{release,debug}/`。
 
+模型参数、SSE 解析或事实纠错相关变更，至少覆盖下列服务端与 feature 回归（仍从本目录运行）：
+
+```bash
+./gradlew :core:contracts:jvmTest :server:storage:jvmTest :server:llm:jvmTest \
+  :server:jvmTest :feature:settings:jvmTest :feature:dialogue:jvmTest \
+  :feature:studio:jvmTest :data:repository:jvmTest :app:shared:jvmTest \
+  :server:compileKotlinJvm :server:compileAndroidMain
+```
+
+涉及 Android 页面时追加上面的 Android 检查及 debug 构建。任务输出 `NO-SOURCE` 表示没有对应测试，不能计为执行了测试用例。当前 CI 的默认回归集合见[工作流](../.github/workflows/android.yml)，不能用它代替受影响 feature 的本地验证。
+
 ## 提示词同步
 
 内置提示词有两份，必须同步修改：

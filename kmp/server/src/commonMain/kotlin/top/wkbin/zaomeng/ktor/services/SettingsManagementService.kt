@@ -3,6 +3,7 @@ package top.wkbin.zaomeng.ktor.services
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -74,6 +75,7 @@ class SettingsManagementService(
         createProfile: Boolean = false,
         activateProfile: Boolean = true,
         requestTimeoutSeconds: Int? = null,
+        temperature: Double? = null,
     ): JsonObject {
         // 验证参数
         if (provider.isBlank()) {
@@ -85,6 +87,7 @@ class SettingsManagementService(
         if (maxTokens !in 0..16000) {
             throw IllegalArgumentException("maxTokens must be between 0 and 16000")
         }
+        validateTemperature(temperature)
         if (profileName.length > 80) {
             throw IllegalArgumentException("Profile name too long (max 80 chars)")
         }
@@ -119,6 +122,7 @@ class SettingsManagementService(
             model = model,
             baseUrl = baseUrl,
             maxTokens = maxTokens,
+            temperature = temperature,
             reasoningEffort = reasoningEffort,
             tokenParameter = tokenParameter,
             responseFormatMode = responseFormatMode,
@@ -198,10 +202,20 @@ class SettingsManagementService(
         tokenParameter: String = "auto",
         profileId: String = "",
         requestTimeoutSeconds: Int? = null,
+        temperature: Double? = null,
+        responseFormatMode: String = "auto",
     ): JsonObject {
         // 验证参数
         if (provider.isBlank() || model.isBlank()) {
             throw IllegalArgumentException("Provider and model cannot be blank")
+        }
+        if (maxTokens !in 0..16000) throw IllegalArgumentException("maxTokens must be between 0 and 16000")
+        validateTemperature(temperature)
+        if (tokenParameter !in setOf("auto", "max_tokens", "max_completion_tokens")) {
+            throw IllegalArgumentException("Unsupported token parameter")
+        }
+        if (responseFormatMode !in setOf("auto", "json_object", "prompt_only")) {
+            throw IllegalArgumentException("Unsupported response format mode")
         }
 
         // 只允许复用"同一档案且同一接口地址"的已存密钥。不能回退到活动档案：
@@ -223,7 +237,17 @@ class SettingsManagementService(
         val client = modelProbeClient(effectiveProfileId, requestTimeoutSeconds)
         val startedAt = TimeSource.Monotonic.markNow()
         val result = try {
-            client.testConnection(resolvedBaseUrl, effectiveApiKey, model, tokenParameter)
+            client.testConnection(
+                resolvedBaseUrl,
+                effectiveApiKey,
+                model,
+                tokenParameter,
+                temperature,
+                reasoningEffort,
+                responseFormatMode,
+                maxTokens,
+                provider,
+            )
         } finally {
             client.close()
         }
@@ -267,8 +291,18 @@ class SettingsManagementService(
         tokenParameter: String = "auto",
         profileId: String = "",
         requestTimeoutSeconds: Int? = null,
+        temperature: Double? = null,
+        responseFormatMode: String = "auto",
     ): ModelCapabilityReportDto {
         require(provider.isNotBlank() && model.isNotBlank()) { "Provider and model cannot be blank" }
+        require(maxTokens in 0..16000) { "maxTokens must be between 0 and 16000" }
+        validateTemperature(temperature)
+        require(tokenParameter in setOf("auto", "max_tokens", "max_completion_tokens")) {
+            "Unsupported token parameter"
+        }
+        require(responseFormatMode in setOf("auto", "json_object", "prompt_only")) {
+            "Unsupported response format mode"
+        }
         val effectiveProfileId = profileId.trim()
         val effectiveApiKey = resolveProbeApiKey(
             profileId = effectiveProfileId,
@@ -290,9 +324,17 @@ class SettingsManagementService(
                 reasoningEffort = reasoningEffort,
                 tokenParameter = tokenParameter,
                 configuredMaxTokens = maxTokens,
+                configuredTemperature = temperature,
+                responseFormatMode = responseFormatMode,
             )
         } finally {
             client.close()
+        }
+    }
+
+    private fun validateTemperature(temperature: Double?) {
+        require(temperature == null || (temperature.isFinite() && temperature in 0.0..2.0)) {
+            "temperature must be between 0 and 2"
         }
     }
 
@@ -362,6 +404,7 @@ class SettingsManagementService(
         put("model", profile?.model.orEmpty())
         put("base_url", profile?.baseUrl.orEmpty())
         put("max_tokens", profile?.maxTokens ?: 0)
+        put("temperature", profile?.temperature?.let(::JsonPrimitive) ?: JsonNull)
         put("reasoning_effort", profile?.reasoningEffort ?: "off")
         put("token_parameter", profile?.tokenParameter ?: "auto")
         put("request_timeout_seconds", resolveRequestTimeout(null, profile?.requestTimeoutSeconds))

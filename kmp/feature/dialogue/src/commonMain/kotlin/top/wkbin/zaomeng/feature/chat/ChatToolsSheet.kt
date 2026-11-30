@@ -66,6 +66,7 @@ fun ChatToolsSheet(
     onMergeDuplicateMemories: () -> Unit,
     onRelationLock: (String, Boolean) -> Unit,
     onOpenStoryRecap: () -> Unit,
+    onOpenFactCorrections: () -> Unit,
 ) {
     var directorDialog by remember { mutableStateOf(false) }
     var directorGoal by remember { mutableStateOf("") }
@@ -365,6 +366,13 @@ fun ChatToolsSheet(
                             onSwitch = onSwitchScene,
                         )
                     }
+                }
+            }
+
+            item {
+                ToolSection("事实纠错") {
+                    Text("长按一条消息可纠正剧情事实，保存后优先用于后续生成。", style = COUITheme.textStyles.bodyXS)
+                    TextButton(text = "查看纠错记录与撤销", onClick = onOpenFactCorrections, enabled = toolsEnabled)
                 }
             }
 

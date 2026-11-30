@@ -57,6 +57,7 @@ fun Route.settingsManagementRoutes(settingsService: SettingsManagementService) {
                 baseUrl = request.baseUrl,
                 apiKey = request.apiKey,
                 maxTokens = request.maxTokens,
+                temperature = request.temperature,
                 reasoningEffort = request.reasoningEffort,
                 tokenParameter = request.tokenParameter,
                 requestTimeoutSeconds = request.requestTimeoutSeconds,
@@ -100,8 +101,10 @@ fun Route.settingsManagementRoutes(settingsService: SettingsManagementService) {
                 baseUrl = request.baseUrl,
                 apiKey = request.apiKey,
                 maxTokens = request.maxTokens,
+                temperature = request.temperature,
                 reasoningEffort = request.reasoningEffort,
                 tokenParameter = request.tokenParameter,
+                responseFormatMode = request.responseFormatMode,
                 requestTimeoutSeconds = request.requestTimeoutSeconds,
                 profileId = request.profileId
             )
@@ -126,6 +129,8 @@ fun Route.settingsManagementRoutes(settingsService: SettingsManagementService) {
                     maxTokens = request.maxTokens,
                     reasoningEffort = request.reasoningEffort,
                     tokenParameter = request.tokenParameter,
+                    responseFormatMode = request.responseFormatMode,
+                    temperature = request.temperature,
                     requestTimeoutSeconds = request.requestTimeoutSeconds,
                     profileId = request.profileId,
                 ),

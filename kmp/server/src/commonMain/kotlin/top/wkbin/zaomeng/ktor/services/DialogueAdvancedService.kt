@@ -56,7 +56,31 @@ class DialogueAdvancedService(
     private val swipeForkLock = SimpleLock()
     private val chatTransfer = SillyTavernChatTransfer(storage)
     private val longTermMemory = LongTermMemoryService(storage)
+    private val factCorrections = FactCorrectionService(storage)
     private val tensionService = SceneTensionService()
+
+    fun previewFactCorrection(
+        runId: String,
+        sessionId: String,
+        request: top.wkbin.zaomeng.data.api.PreviewFactCorrectionRequest,
+    ): top.wkbin.zaomeng.data.api.FactCorrectionPreviewDto = factCorrections.preview(
+        runId, sessionId, request.sourceTurnId, request.sourceSpeaker, request.sourceMessage,
+    )
+
+    fun listFactCorrections(runId: String, sessionId: String): top.wkbin.zaomeng.data.api.FactCorrectionsResponse =
+        factCorrections.list(runId, sessionId)
+
+    fun saveFactCorrection(
+        runId: String,
+        sessionId: String,
+        request: top.wkbin.zaomeng.data.api.SaveFactCorrectionRequest,
+    ): top.wkbin.zaomeng.data.api.FactCorrectionDto = factCorrections.save(runId, sessionId, request)
+
+    fun undoFactCorrection(
+        runId: String,
+        sessionId: String,
+        correctionId: String,
+    ): top.wkbin.zaomeng.data.api.FactCorrectionDto = factCorrections.undo(runId, sessionId, correctionId)
 
     // ------------------------------------------------------------------
     // 只读操作
@@ -251,21 +275,14 @@ class DialogueAdvancedService(
             )
             val branchSource = JsonObject(source.filterKeys { it in staticFields } + ("transcript" to JsonArray(retained)))
             val sourceTurnId = original["turn_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            try {
-                forkSession(
-                    runId = runId,
-                    source = branchSource,
-                    sourceTurnId = sourceTurnId,
-                    keepFrom = retained.size,
-                    kind = "imported_swipe",
-                    swipe = ImportedSwipeFork(branchId, selection),
-                )
-            } catch (error: Throwable) {
-                if (!storage.isFile(targetManifest)) {
-                    runCatching { storage.deleteRecursively(requireNotNull(targetManifest.parent)) }
-                }
-                throw error
-            }
+            forkSession(
+                runId = runId,
+                source = branchSource,
+                sourceTurnId = sourceTurnId,
+                keepFrom = retained.size,
+                kind = "imported_swipe",
+                swipe = ImportedSwipeFork(branchId, selection),
+            )
             leanSession(storage.withCharacterAvatars(storage.loadSessionManifest(runId, branchId), runId))
         }
 
@@ -1335,27 +1352,40 @@ class DialogueAdvancedService(
             }
         }
         val dir = storage.getDialogueSessionsDirectory(runId) / branchId
-        storage.mkdirs(dir)
-        val compacted = storage.compactSessionTranscript(
-            runId, branchId, branchWithState, JsonArray(kept),
-        )
-        val branchManifest = buildJsonObject {
-            branchWithState.forEach { (key, value) -> put(key, value) }
-            compacted.writeFields(this)
-        }
         val file = dir / "session_manifest.json"
-        chatTransfer.copyBranchMetadata(
-            runId, source["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty(), branchId, kept,
-            selection = swipe?.selection,
-        )
-        storage.writeTextAtomically(file, json.encodeToString(JsonObject.serializer(), branchManifest))
-        longTermMemory.copyForBranch(
-            runId = runId,
-            sourceSessionId = source["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            targetSessionId = branchId,
-            retainedTurnIds = if (swipe == null) retainedTurnIds else retainedTurnIds - sourceTurnId,
-        )
-        projections?.rebuild(runId, branchId)
+        require(!storage.isFile(file)) { "目标分支已经存在，请重新打开。" }
+        try {
+            storage.mkdirs(dir)
+            val compacted = storage.compactSessionTranscript(
+                runId, branchId, branchWithState, JsonArray(kept),
+            )
+            val branchManifest = buildJsonObject {
+                branchWithState.forEach { (key, value) -> put(key, value) }
+                compacted.writeFields(this)
+            }
+            chatTransfer.copyBranchMetadata(
+                runId, source["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty(), branchId, kept,
+                selection = swipe?.selection,
+            )
+            storage.writeTextAtomically(file, json.encodeToString(JsonObject.serializer(), branchManifest))
+            longTermMemory.copyForBranch(
+                runId = runId,
+                sourceSessionId = source["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                targetSessionId = branchId,
+                retainedTurnIds = if (swipe == null) retainedTurnIds else retainedTurnIds - sourceTurnId,
+            )
+            projections?.rebuild(runId, branchId)
+            // Keep overlay inheritance last: its limit check is atomic and may reject the fork.
+            // Nothing fallible may run after it, so no committed orphan correction can remain.
+            factCorrections.inheritForBranch(
+                runId, source["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty(), branchId,
+                if (swipe == null) retainedTurnIds else retainedTurnIds - sourceTurnId,
+            )
+        } catch (error: Throwable) {
+            runCatching { storage.deleteDialogueSessionDocuments(runId, branchId) }
+                .onFailure { error.addSuppressed(it) }
+            throw error
+        }
         return branchWithState
     }
 

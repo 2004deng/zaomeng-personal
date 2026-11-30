@@ -1,0 +1,133 @@
+package top.wkbin.zaomeng.feature.settings
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import okio.Sink
+import top.wkbin.zaomeng.data.DiagnosticsRepository
+import top.wkbin.zaomeng.data.ModelSettingsRepository
+import top.wkbin.zaomeng.data.api.DiscoverModelsRequest
+import top.wkbin.zaomeng.data.api.ModelCapabilityReportDto
+import top.wkbin.zaomeng.data.api.ModelConnectionTestDto
+import top.wkbin.zaomeng.data.api.ModelProfileDto
+import top.wkbin.zaomeng.data.api.ModelSettingsDto
+import top.wkbin.zaomeng.data.api.SaveModelSettingsRequest
+import top.wkbin.zaomeng.data.api.TestModelSettingsRequest
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ModelProfileParametersTest {
+    private val dispatcher = StandardTestDispatcher()
+
+    @BeforeTest
+    fun setup() = Dispatchers.setMain(dispatcher)
+
+    @AfterTest
+    fun tearDown() = Dispatchers.resetMain()
+
+    @Test
+    fun `editor passes the same unsaved controls to save connection test and capability detection`() = runTest(dispatcher) {
+        val repository = RecordingModelSettingsRepository()
+        val editor = ModelProfileEditorViewModel(repository, "test")
+        advanceUntilIdle()
+        assertEquals("0.4", editor.state.value.temperature)
+        assertFalse(editor.state.value.isDirty)
+        editor.updateTemperature("0.25")
+        editor.updateMaxTokens("512")
+        editor.updateReasoningEffort("high")
+        editor.updateTokenParameter("max_completion_tokens")
+        editor.updateResponseFormatMode("prompt_only")
+        assertTrue(editor.state.value.isDirty)
+        editor.testConnection()
+        advanceUntilIdle()
+        editor.save()
+        advanceUntilIdle()
+        editor.detectCapabilities()
+        advanceUntilIdle()
+        val saved = requireNotNull(repository.saved)
+        listOf(requireNotNull(repository.tested), requireNotNull(repository.detected)).forEach {
+            assertEquals(saved.temperature, it.temperature)
+            assertEquals(saved.maxTokens, it.maxTokens)
+            assertEquals(saved.reasoningEffort, it.reasoningEffort)
+            assertEquals(saved.tokenParameter, it.tokenParameter)
+            assertEquals(saved.responseFormatMode, it.responseFormatMode)
+            assertEquals(saved.requestTimeoutSeconds, it.requestTimeoutSeconds)
+        }
+        assertEquals(0.25, saved.temperature)
+    }
+
+    @Test
+    fun `invalid temperature is rejected without silently changing its value`() = runTest(dispatcher) {
+        val repository = RecordingModelSettingsRepository()
+        val editor = ModelProfileEditorViewModel(repository, "test")
+        advanceUntilIdle()
+        listOf("-0.5", "2.1", "NaN", "1..2", "abc").forEach {
+            editor.updateTemperature(it)
+            editor.testConnection()
+            advanceUntilIdle()
+            assertEquals(it, editor.state.value.temperature)
+            assertTrue(editor.state.value.error.contains("温度"))
+            assertEquals(null, repository.tested)
+        }
+        editor.updateTemperature("")
+        editor.save()
+        advanceUntilIdle()
+        assertEquals(null, requireNotNull(repository.saved).temperature)
+    }
+
+    @Test
+    fun `settings shortcut preserves advanced profile parameters in test and save`() = runTest(dispatcher) {
+        val repository = RecordingModelSettingsRepository()
+        val settings = SettingsViewModel(repository, object : DiagnosticsRepository {
+            override suspend fun exportDiagnostics(destination: Sink) = 0L
+        })
+        advanceUntilIdle()
+        settings.testConnection()
+        advanceUntilIdle()
+        settings.save()
+        advanceUntilIdle()
+        assertEquals(0.4, repository.tested?.temperature)
+        assertEquals(0.4, repository.saved?.temperature)
+        assertEquals("high", repository.tested?.reasoningEffort)
+        assertEquals("json_object", repository.tested?.responseFormatMode)
+    }
+}
+
+private class RecordingModelSettingsRepository : ModelSettingsRepository {
+    private val settings = ModelSettingsDto(
+        activeProfileId = "test",
+        profiles = listOf(ModelProfileDto(
+            profileId = "test", name = "Test", provider = "openai", model = "gpt-5",
+            maxTokens = 1024, temperature = 0.4, reasoningEffort = "high",
+            responseFormatMode = "json_object", requestTimeoutSeconds = 120,
+        )),
+    )
+    var saved: SaveModelSettingsRequest? = null
+    var tested: TestModelSettingsRequest? = null
+    var detected: TestModelSettingsRequest? = null
+    override suspend fun getModelSettings() = settings
+    override suspend fun discoverModels(request: DiscoverModelsRequest) = emptyList<String>()
+    override suspend fun saveModelSettings(request: SaveModelSettingsRequest): ModelSettingsDto {
+        saved = request
+        return settings
+    }
+    override suspend fun testModelSettings(request: TestModelSettingsRequest): ModelConnectionTestDto {
+        tested = request
+        return ModelConnectionTestDto(ok = true)
+    }
+    override suspend fun detectModelCapabilities(request: TestModelSettingsRequest): ModelCapabilityReportDto {
+        detected = request
+        return ModelCapabilityReportDto(ok = true)
+    }
+    override suspend fun activateModelProfile(profileId: String) = settings
+    override suspend fun deleteModelProfile(profileId: String) = settings
+}

@@ -494,6 +494,28 @@ class DialogueRepositoryImpl(
         ktorDialogue.setRelationLock(runId, sessionId, pairKey, locked)
     }
 
+    override suspend fun previewFactCorrection(
+        runId: String,
+        sessionId: String,
+        request: top.wkbin.zaomeng.data.api.PreviewFactCorrectionRequest,
+    ): top.wkbin.zaomeng.data.api.FactCorrectionPreviewDto = repositoryRequest {
+        ktorDialogue.previewFactCorrection(runId, sessionId, request)
+    }
+
+    override suspend fun listFactCorrections(runId: String, sessionId: String): top.wkbin.zaomeng.data.api.FactCorrectionsResponse =
+        repositoryRequest { ktorDialogue.listFactCorrections(runId, sessionId) }
+
+    override suspend fun saveFactCorrection(
+        runId: String,
+        sessionId: String,
+        request: top.wkbin.zaomeng.data.api.SaveFactCorrectionRequest,
+    ): top.wkbin.zaomeng.data.api.FactCorrectionDto = repositoryRequest {
+        ktorDialogue.saveFactCorrection(runId, sessionId, request)
+    }
+
+    override suspend fun undoFactCorrection(runId: String, sessionId: String, correctionId: String): top.wkbin.zaomeng.data.api.FactCorrectionDto =
+        repositoryRequest { ktorDialogue.undoFactCorrection(runId, sessionId, correctionId) }
+
     override suspend fun switchDialogueScene(
         runId: String,
         sessionId: String,

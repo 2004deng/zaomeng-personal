@@ -417,7 +417,7 @@ private fun CharacterFilter(
 
 @Composable
 private fun TimelineCard(item: WorldTimelineItemDto, onOpenChat: (String) -> Unit) {
-    val warning = item.consistencyStatus !in listOf("", "pass")
+    val warning = item.consistencyStatus !in listOf("", "pass", "corrected")
     Card(
         colors = CardDefaults.defaultColors(
             color = if (warning) COUITheme.colorScheme.errorTextBg
@@ -489,6 +489,8 @@ private fun FactCard(
             ) {
                 if (busy) {
                     CircularProgressIndicator(modifier = Modifier.size(22.dp), size = 22.dp, strokeWidth = 2.dp)
+                } else if (fact.source == "user_correction") {
+                    Text("事实纠正 · 到来源会话的纠错记录中撤销", style = COUITheme.textStyles.bodyXS)
                 } else {
                     IconButton(onClick = onToggleLock) {
                         Icon(
@@ -574,6 +576,8 @@ private fun FactGroupEntry(
         ) {
             if (busy) {
                 CircularProgressIndicator(modifier = Modifier.size(22.dp), size = 22.dp, strokeWidth = 2.dp)
+            } else if (fact.source == "user_correction") {
+                Text("事实纠正 · 到来源会话的纠错记录中撤销", style = COUITheme.textStyles.bodyXS)
             } else {
                 IconButton(onClick = onToggleLock) {
                     Icon(

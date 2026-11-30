@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.io.IOException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -132,6 +133,11 @@ class LlmClient(
             val configured = profile["max_tokens"]?.toIntOrNull()?.takeIf { it > 0 } ?: return requested
             return if (requested == null) configured else minOf(requested, configured)
         }
+
+        /** 手动设置的档案温度覆写任务默认值；旧档案继续沿用各任务的温度。 */
+        fun resolveRequestTemperature(profile: Map<String, String>, requested: Double?): Double =
+            profile["temperature"]?.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..2.0 }
+                ?: requested ?: DEFAULT_TEMPERATURE
 
         internal fun streamUsageOptions(profile: Map<String, String>): StreamOptions? {
             val provider = profile["provider"]?.trim()?.lowercase().orEmpty()
@@ -364,6 +370,7 @@ class LlmClient(
                 "token_parameter" to (profile.tokenParameter ?: "auto"),
                 // 0 表示不限制；>0 时作为所有请求的硬上限。
                 "max_tokens" to (profile.maxTokens?.takeIf { it > 0 }?.toString() ?: ""),
+                "temperature" to profile.temperature?.toString().orEmpty(),
                 "request_timeout_seconds" to profile.requestTimeoutSeconds?.toString().orEmpty(),
                 "response_format_mode" to (profile.responseFormatMode ?: "auto")
             )
@@ -421,19 +428,14 @@ class LlmClient(
 
         val apiKey = apiKeyForProfile(profile, profileId)
 
-        val (thinking, reasoningEffort) = resolveReasoningParams(profile)
-        val tokenParameter = resolveTokenParameter(profile, resolvedModel)
-        val effectiveMaxTokens = resolveRequestMaxTokens(profile, maxTokens)
-        val request = ChatCompletionRequest(
+        val request = chatRequest(
+            profile = profile,
             model = resolvedModel,
             messages = messages,
-            temperature = temperature ?: DEFAULT_TEMPERATURE,
-            max_tokens = effectiveMaxTokens.takeIf { tokenParameter == "max_tokens" },
-            maxCompletionTokens = effectiveMaxTokens.takeIf { tokenParameter == "max_completion_tokens" },
+            temperature = temperature,
+            maxTokens = maxTokens,
             stream = false,
-            thinking = thinking,
-            reasoningEffort = reasoningEffort,
-            responseFormat = nativeJsonResponseFormat(profile, resolvedModel, requireJsonObject),
+            requireJsonObject = requireJsonObject,
         )
 
         val diagnosticId = requestDiagnostics?.start(context, request, baseUrl)
@@ -457,19 +459,13 @@ class LlmClient(
 
             when (response.status) {
                 HttpStatusCode.OK -> {
-                    response.body<ChatCompletionResponse>()
+                    decodeCompletion(response.bodyAsText())
                 }
                 in RETRYABLE_STATUS_CODES.map { HttpStatusCode.fromValue(it) } -> {
-                    throw RetryableException("API returned ${response.status}")
+                    throw RetryableException(response.status.value, "API returned ${response.status}")
                 }
                 else -> {
-                    val errorBody = response.bodyAsText()
-                    val errorMsg = try {
-                        json.decodeFromString<ErrorResponse>(errorBody).error.message
-                    } catch (e: Exception) {
-                        errorBody
-                    }
-                    throw IllegalStateException("API error (${response.status}): $errorMsg")
+                    throw modelApiError(response.status.value, response.status.description, response.bodyAsText())
                 }
             }
             }.also { result ->
@@ -494,11 +490,18 @@ class LlmClient(
             PlatformLog.w(TAG, "chatCompletion provider unavailable: ${error.message}")
             throw ModelRequestException(
                 failure = ModelRequestFailure.ProviderUnavailable,
-                message = "模型服务暂时不可用（${error.message}），请稍后重试。",
+                message = modelRateLimitError(error.statusCode)?.message
+                    ?: "模型服务暂时不可用（${error.message}），请稍后重试。",
                 cause = error,
             )
         } catch (error: JsonConvertException) {
             PlatformLog.w(TAG, "chatCompletion invalid response: ${error.message?.take(200)}")
+            throw ModelRequestException(
+                failure = ModelRequestFailure.InvalidResponse,
+                message = "模型返回内容无法解析，请确认接口地址是 OpenAI 兼容服务。",
+                cause = error,
+            )
+        } catch (error: SerializationException) {
             throw ModelRequestException(
                 failure = ModelRequestFailure.InvalidResponse,
                 message = "模型返回内容无法解析，请确认接口地址是 OpenAI 兼容服务。",
@@ -535,40 +538,97 @@ class LlmClient(
         }
     }
 
+    /** 正式请求、连接测试和能力探测共用参数解析，探测只缩小任务输出预算。 */
+    private fun chatRequest(
+        profile: Map<String, String>,
+        messages: List<ChatMessage>,
+        model: String = profile["model"].orEmpty(),
+        temperature: Double? = null,
+        maxTokens: Int? = null,
+        stream: Boolean = false,
+        requireJsonObject: Boolean = false,
+    ): ChatCompletionRequest {
+        val (thinking, reasoningEffort) = resolveReasoningParams(profile + ("model" to model))
+        val tokenParameter = resolveTokenParameter(profile, model)
+        val effectiveMaxTokens = resolveRequestMaxTokens(profile, maxTokens)
+        return ChatCompletionRequest(
+            model = model,
+            messages = messages,
+            temperature = resolveRequestTemperature(profile, temperature),
+            max_tokens = effectiveMaxTokens.takeIf { tokenParameter == "max_tokens" },
+            maxCompletionTokens = effectiveMaxTokens.takeIf { tokenParameter == "max_completion_tokens" },
+            stream = stream,
+            streamOptions = if (stream) streamUsageOptions(profile) else null,
+            thinking = thinking,
+            reasoningEffort = reasoningEffort,
+            responseFormat = nativeJsonResponseFormat(profile, model, requireJsonObject),
+        )
+    }
+
+    private fun probeProfile(
+        provider: String,
+        baseUrl: String,
+        model: String,
+        tokenParameter: String,
+        temperature: Double?,
+        reasoningEffort: String,
+        responseFormatMode: String,
+        configuredMaxTokens: Int,
+    ) = mapOf(
+        "provider" to provider,
+        "model" to model,
+        "base_url" to baseUrl,
+        "token_parameter" to tokenParameter,
+        "reasoning_effort" to reasoningEffort,
+        "response_format_mode" to responseFormatMode,
+        "max_tokens" to configuredMaxTokens.takeIf { it > 0 }?.toString().orEmpty(),
+        "temperature" to temperature?.toString().orEmpty(),
+    )
+
     suspend fun testConnection(
         baseUrl: String,
         apiKey: String,
         model: String,
         tokenParameter: String = "auto",
+        temperature: Double? = null,
+        reasoningEffort: String = "off",
+        responseFormatMode: String = "auto",
+        configuredMaxTokens: Int = 0,
+        provider: String = "openai-compatible",
     ): Result<Unit> {
         if (baseUrl.isBlank() || model.isBlank()) {
             return Result.failure(IllegalArgumentException("baseUrl and model are required"))
         }
-        return runCatching {
-            val resolvedTokenParameter = resolveTokenParameter(mapOf("token_parameter" to tokenParameter), model)
+        return try {
+            val profile = probeProfile(
+                provider, baseUrl, model, tokenParameter, temperature, reasoningEffort,
+                responseFormatMode, configuredMaxTokens,
+            )
+            val request = chatRequest(
+                profile = profile,
+                messages = listOf(ChatMessage("user", "Return a JSON object with the boolean field ok set to true.")),
+                maxTokens = 128,
+                requireJsonObject = true,
+            )
             val response = httpClient.post("${baseUrl.trimEnd('/')}/chat/completions") {
                 contentType(ContentType.Application.Json)
                 if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey")
-                setBody(ChatCompletionRequest(
-                    model = model,
-                    messages = listOf(ChatMessage("user", "Reply with OK.")),
-                    temperature = null,
-                    max_tokens = 8.takeIf { resolvedTokenParameter == "max_tokens" },
-                    maxCompletionTokens = 8.takeIf { resolvedTokenParameter == "max_completion_tokens" },
-                    stream = false
-                ))
+                setBody(request)
             }
+            val body = response.bodyAsText()
             if (!response.status.isSuccess()) {
-                throw IllegalStateException("Model API returned ${response.status.value}")
+                throw modelApiError(response.status.value, response.status.description, body)
             }
+            requireCompletionContent(decodeCompletion(body))
+            Result.success(Unit)
+        } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
         }
     }
 
-    /**
-     * Probe an OpenAI-compatible endpoint instead of inferring capabilities from its provider label.
-     * The streaming probe consumes SSE line-by-line so TTFT and chunk distribution describe what the
-     * application will actually observe on this device.
-     */
+    /** 探测使用同一档案参数，仅对待测的 token、JSON 格式或关闭推理控制做单项替换。 */
     suspend fun detectCapabilities(
         provider: String,
         baseUrl: String,
@@ -577,29 +637,38 @@ class LlmClient(
         reasoningEffort: String = "auto",
         tokenParameter: String = "auto",
         configuredMaxTokens: Int = 0,
+        configuredTemperature: Double? = null,
+        responseFormatMode: String = "auto",
     ): ModelCapabilityReportDto {
-        require(baseUrl.isNotBlank() && model.isNotBlank()) {
-            "baseUrl and model are required"
-        }
+        require(baseUrl.isNotBlank() && model.isNotBlank()) { "baseUrl and model are required" }
         val endpoint = "${baseUrl.trimEnd('/')}/chat/completions"
+        val profile = probeProfile(
+            provider, baseUrl, model, tokenParameter, configuredTemperature, reasoningEffort,
+            responseFormatMode, configuredMaxTokens,
+        )
         val warnings = mutableListOf<String>()
-        val preferredTokenParameter = resolveTokenParameter(mapOf("token_parameter" to tokenParameter), model)
+        val preferredTokenParameter = resolveTokenParameter(profile, model)
         val alternateTokenParameter = if (preferredTokenParameter == "max_tokens") {
             "max_completion_tokens"
         } else {
             "max_tokens"
         }
+        suspend fun tokenProbe(parameter: String): Boolean = postCapabilityRequest(
+            endpoint, apiKey,
+            capabilityRequest(profile + ("token_parameter" to parameter), maxTokens = 128),
+        ) != null
         val workingTokenParameter = when {
-            probeTokenParameter(endpoint, apiKey, model, preferredTokenParameter) -> preferredTokenParameter
-            probeTokenParameter(endpoint, apiKey, model, alternateTokenParameter) -> {
+            tokenProbe(preferredTokenParameter) -> preferredTokenParameter
+            tokenProbe(alternateTokenParameter) -> {
                 warnings += "当前 token 参数不兼容，建议改用 $alternateTokenParameter。"
                 alternateTokenParameter
             }
             else -> {
-                warnings += "max_tokens 与 max_completion_tokens 均未通过基础探测。"
+                warnings += "max_tokens 与 max_completion_tokens 均未通过当前配置探测；请检查温度、推理、JSON 配置和接口错误。"
                 preferredTokenParameter
             }
         }
+        val workingProfile = profile + ("token_parameter" to workingTokenParameter)
 
         val started = TimeSource.Monotonic.markNow()
         var ttftMs = 0
@@ -608,14 +677,13 @@ class LlmClient(
         var lastContentAtMs = 0
         val chunkSizes = mutableListOf<Int>()
         val streamedContent = StringBuilder()
-        val streamRequest = capabilityRequest(
-            model = model,
-            prompt = "Output exactly two JSON Lines. Each line must be one JSON object followed by a newline. No array, markdown, or extra text. Lines: {\"name\":\"apple\",\"score\":90} and {\"name\":\"banana\",\"score\":85}.",
-            tokenParameter = workingTokenParameter,
+        val streamRequest = chatRequest(
+            profile = workingProfile,
+            messages = listOf(ChatMessage("user", "Output exactly two JSON Lines. Each line must be one JSON object followed by a newline. No array, markdown, or extra text. Lines: {\"name\":\"apple\",\"score\":90} and {\"name\":\"banana\",\"score\":85}.")),
             maxTokens = 160,
             stream = true,
         )
-        runCatching {
+        try {
             withStreamingHttpPost(
                 url = endpoint,
                 headers = authHeaders(apiKey),
@@ -624,53 +692,50 @@ class LlmClient(
                 if (response.statusCode !in 200..299) {
                     throw modelApiError(response.statusCode, response.statusDescription, response.readRemainingText())
                 }
-                streamSupported = true
-                while (true) {
-                    val data = sseData(response.readUtf8Line() ?: break) ?: continue
-                    if (data == "[DONE]") break
-                    chunkSizes += data.encodeToByteArray().size
-                    val chunk = runCatching { json.decodeFromString<StreamChunk>(data) }.getOrNull() ?: continue
+                consumeModelSse(response::readUtf8Line, json) { chunk, bytes ->
+                    chunkSizes += bytes
                     chunk.choices.firstOrNull()?.delta?.content?.takeIf(String::isNotEmpty)?.let { delta ->
-                        if (contentChunkCount == 0) {
-                            ttftMs = started.elapsedNow().inWholeMilliseconds.coerceToInt()
-                        }
+                        if (contentChunkCount == 0) ttftMs = started.elapsedNow().inWholeMilliseconds.coerceToInt()
                         lastContentAtMs = started.elapsedNow().inWholeMilliseconds.coerceToInt()
                         contentChunkCount += 1
                         streamedContent.append(delta)
                     }
                 }
+                streamSupported = contentChunkCount > 0
             }
-        }.onFailure { warnings += "SSE 流式探测失败：${it.message.orEmpty().take(120)}" }
+        } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            warnings += "SSE 流式探测失败：${error.message.orEmpty().take(160)}"
+        }
         val totalMs = started.elapsedNow().inWholeMilliseconds.coerceToInt()
-        val ndjsonOk = validateNdjson(streamedContent.toString())
+        val ndjsonOk = streamSupported && validateNdjson(streamedContent.toString())
         val trueStreaming = streamSupported && contentChunkCount > 1 && lastContentAtMs - ttftMs >= 15
         if (streamSupported && !trueStreaming) {
             warnings += "接口接受 stream=true，但正文未呈现可观测的分时增量，可能在网关缓冲后集中返回。"
         }
         if (streamSupported && !ndjsonOk) warnings += "模型未严格遵循 NDJSON 输出约束。"
 
-        val responseFormatSupported = probeResponseFormat(
-            endpoint = endpoint,
-            apiKey = apiKey,
-            model = model,
-            tokenParameter = workingTokenParameter,
+        val jsonResponse = postCapabilityRequest(
+            endpoint, apiKey,
+            capabilityRequest(workingProfile + ("response_format_mode" to "json_object"), maxTokens = 128),
         )
+        val responseFormatSupported = jsonResponse?.let {
+            runCatching { json.parseToJsonElement(requireCompletionContent(it)).jsonObject }.isSuccess
+        } ?: false
         if (!responseFormatSupported) warnings += "response_format=json_object 不可用，将继续依赖提示词约束和校验重试。"
 
         val normalizedModel = model.lowercase()
         val isReasoningModel = normalizedModel.startsWith("gpt-5") ||
-            listOf("o1", "o3", "o4", "deepseek-v4-").any(normalizedModel::startsWith)
-        val offProfile = mapOf(
-            "model" to model,
-            "base_url" to baseUrl,
-            "reasoning_effort" to "off",
-        )
-        val (offThinking, offEffort) = resolveReasoningParams(offProfile)
-        val reasoningOffSupported = if (!isReasoningModel) {
-            true
-        } else {
-            probeReasoningOff(endpoint, apiKey, model, workingTokenParameter, offThinking, offEffort)
-        }
+            listOf("o1", "o3", "o4", "deepseek-v4-").any(normalizedModel::startsWith) ||
+            ("token.sensenova.cn" in baseUrl.lowercase() &&
+                listOf("sensenova-", "glm-").any(normalizedModel::startsWith))
+        val offProfile = workingProfile + ("reasoning_effort" to "off")
+        val offControls = resolveReasoningParams(offProfile)
+        val reasoningOffSupported = !isReasoningModel ||
+            ((offControls.first != null || offControls.second != null) && postCapabilityRequest(
+                endpoint, apiKey, capabilityRequest(offProfile, maxTokens = 128),
+            ) != null)
         val reasoningOffStatus = when {
             !isReasoningModel -> "not_required"
             reasoningOffSupported -> "supported"
@@ -680,11 +745,10 @@ class LlmClient(
 
         val adherence = (if (ndjsonOk) 50 else 0) + (if (responseFormatSupported) 50 else 0)
         val recommendedMaxTokens = when {
-            configuredMaxTokens in 256..16000 -> configuredMaxTokens
+            configuredMaxTokens in 1..16000 -> configuredMaxTokens
             isReasoningModel -> 8192
             else -> 4096
         }
-        val averageChunkSize = chunkSizes.takeIf { it.isNotEmpty() }?.average()?.toInt() ?: 0
         return ModelCapabilityReportDto(
             ok = streamSupported || responseFormatSupported,
             provider = provider,
@@ -695,7 +759,7 @@ class LlmClient(
             trueStreaming = trueStreaming,
             sseChunkCount = chunkSizes.size,
             sseChunkMinBytes = chunkSizes.minOrNull() ?: 0,
-            sseChunkAvgBytes = averageChunkSize,
+            sseChunkAvgBytes = chunkSizes.takeIf { it.isNotEmpty() }?.average()?.toInt() ?: 0,
             sseChunkMaxBytes = chunkSizes.maxOrNull() ?: 0,
             jsonNdjsonAdherence = adherence,
             responseFormatSupported = responseFormatSupported,
@@ -709,95 +773,48 @@ class LlmClient(
         )
     }
 
-    private suspend fun probeTokenParameter(
-        endpoint: String,
-        apiKey: String,
-        model: String,
-        tokenParameter: String,
-    ): Boolean = postCapabilityRequest(
-        endpoint,
-        apiKey,
-        capabilityRequest(model, "Reply only OK.", tokenParameter, 16),
-    ).first
-
-    private suspend fun probeResponseFormat(
-        endpoint: String,
-        apiKey: String,
-        model: String,
-        tokenParameter: String,
-    ): Boolean {
-        val (ok, body) = postCapabilityRequest(
-            endpoint,
-            apiKey,
-            capabilityRequest(
-                model,
-                "Return one JSON object with the boolean field ok. No markdown.",
-                tokenParameter,
-                64,
-                responseFormat = ResponseFormat("json_object"),
-            ),
-        )
-        if (!ok) return false
-        val content = runCatching {
-            json.decodeFromString<ChatCompletionResponse>(body).choices.firstOrNull()?.message?.content.orEmpty()
-        }.getOrDefault("")
-        return runCatching { json.parseToJsonElement(content).jsonObject }.isSuccess
-    }
-
-    private suspend fun probeReasoningOff(
-        endpoint: String,
-        apiKey: String,
-        model: String,
-        tokenParameter: String,
-        thinking: JsonObject?,
-        reasoningEffort: String?,
-    ): Boolean = postCapabilityRequest(
-        endpoint,
-        apiKey,
-        capabilityRequest(
-            model = model,
-            prompt = "Reply only OK.",
-            tokenParameter = tokenParameter,
-            maxTokens = 32,
-            thinking = thinking,
-            reasoningEffort = reasoningEffort,
-        ),
-    ).first
+    private fun capabilityRequest(profile: Map<String, String>, maxTokens: Int) = chatRequest(
+        profile = profile,
+        messages = listOf(ChatMessage("user", "Return one JSON object with the boolean field ok set to true. No markdown.")),
+        maxTokens = maxTokens,
+        requireJsonObject = true,
+    )
 
     private suspend fun postCapabilityRequest(
         endpoint: String,
         apiKey: String,
         request: ChatCompletionRequest,
-    ): Pair<Boolean, String> = runCatching {
+    ): ChatCompletionResponse? = try {
         val response = httpClient.post(endpoint) {
             contentType(ContentType.Application.Json)
             if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey")
             setBody(request)
         }
         val body = response.bodyAsText()
-        response.status.isSuccess() to body
-    }.getOrElse { false to it.message.orEmpty() }
+        if (!response.status.isSuccess()) null else decodeCompletion(body).also { requireCompletionContent(it) }
+    } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
 
-    private fun capabilityRequest(
-        model: String,
-        prompt: String,
-        tokenParameter: String,
-        maxTokens: Int,
-        stream: Boolean = false,
-        responseFormat: ResponseFormat? = null,
-        thinking: JsonObject? = null,
-        reasoningEffort: String? = null,
-    ) = ChatCompletionRequest(
-        model = model,
-        messages = listOf(ChatMessage("user", prompt)),
-        temperature = null,
-        max_tokens = maxTokens.takeIf { tokenParameter == "max_tokens" },
-        maxCompletionTokens = maxTokens.takeIf { tokenParameter == "max_completion_tokens" },
-        stream = stream,
-        thinking = thinking,
-        reasoningEffort = reasoningEffort,
-        responseFormat = responseFormat,
-    )
+    private fun decodeCompletion(body: String): ChatCompletionResponse {
+        try {
+            val element = json.parseToJsonElement(body)
+            providerError(element)?.let { throw it.asException() }
+            return json.decodeFromJsonElement(ChatCompletionResponse.serializer(), element)
+        } catch (error: SerializationException) {
+            throw ModelRequestException(
+                ModelRequestFailure.InvalidResponse,
+                "模型返回内容无法解析，请确认接口地址是 OpenAI 兼容服务。",
+                error,
+            )
+        }
+    }
+
+    private fun requireCompletionContent(response: ChatCompletionResponse): String =
+        response.choices.firstOrNull()?.message?.content?.takeIf(String::isNotBlank)
+            ?: throw ModelRequestException(ModelRequestFailure.InvalidResponse, "模型返回内容缺少 choices.message.content，请确认接口为 OpenAI 兼容服务。")
 
     private fun validateNdjson(value: String): Boolean {
         val lines = value.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
@@ -837,20 +854,14 @@ class LlmClient(
 
         val apiKey = apiKeyForProfile(profile, profileId)
 
-        val (thinking, reasoningEffort) = resolveReasoningParams(profile)
-        val tokenParameter = resolveTokenParameter(profile, resolvedModel)
-        val effectiveMaxTokens = resolveRequestMaxTokens(profile, maxTokens)
-        val request = ChatCompletionRequest(
+        val request = chatRequest(
+            profile = profile,
             model = resolvedModel,
             messages = messages,
-            temperature = temperature ?: DEFAULT_TEMPERATURE,
-            max_tokens = effectiveMaxTokens.takeIf { tokenParameter == "max_tokens" },
-            maxCompletionTokens = effectiveMaxTokens.takeIf { tokenParameter == "max_completion_tokens" },
+            temperature = temperature,
+            maxTokens = maxTokens,
             stream = true,
-            streamOptions = streamUsageOptions(profile),
-            thinking = thinking,
-            reasoningEffort = reasoningEffort,
-            responseFormat = nativeJsonResponseFormat(profile, resolvedModel, requireJsonObject),
+            requireJsonObject = requireJsonObject,
         )
 
         val diagnosticId = requestDiagnostics?.start(context, request, baseUrl)
@@ -871,14 +882,7 @@ class LlmClient(
             val contentBuilder = StringBuilder()
             var finishReason: String? = null
             var responseModel = resolvedModel
-            while (true) {
-                val data = sseData(response.readUtf8Line() ?: break) ?: continue
-                if (data == "[DONE]") break
-                consumeDecodedSsePayload(
-                    data = data,
-                    decode = { json.decodeFromString<StreamChunk>(it) },
-                    onDecodeFailure = { PlatformLog.w(TAG, "Failed to parse SSE chunk (chars=${data.length})") },
-                ) { chunk ->
+            consumeModelSse(response::readUtf8Line, json) { chunk, _ ->
                     lastUsage = chunk.usage ?: lastUsage
                     responseModel = chunk.model.ifBlank { responseModel }
                     val delta = chunk.choices.firstOrNull()?.delta
@@ -889,7 +893,6 @@ class LlmClient(
                     }
                     delta?.reasoningContent?.takeIf { it.isNotEmpty() }?.let(onReasoning)
                     chunk.choices.firstOrNull()?.finishReason?.let { finishReason = it }
-                }
             }
 
             ChatCompletionResponse(
@@ -941,20 +944,14 @@ class LlmClient(
 
         val apiKey = apiKeyForProfile(profile, profileId)
 
-        val (thinking, reasoningEffort) = resolveReasoningParams(profile)
-        val tokenParameter = resolveTokenParameter(profile, resolvedModel)
-        val effectiveMaxTokens = resolveRequestMaxTokens(profile, maxTokens)
-        val request = ChatCompletionRequest(
+        val request = chatRequest(
+            profile = profile,
             model = resolvedModel,
             messages = messages,
-            temperature = temperature ?: DEFAULT_TEMPERATURE,
-            max_tokens = effectiveMaxTokens.takeIf { tokenParameter == "max_tokens" },
-            maxCompletionTokens = effectiveMaxTokens.takeIf { tokenParameter == "max_completion_tokens" },
+            temperature = temperature,
+            maxTokens = maxTokens,
             stream = true,
-            streamOptions = streamUsageOptions(profile),
-            thinking = thinking,
-            reasoningEffort = reasoningEffort,
-            responseFormat = nativeJsonResponseFormat(profile, resolvedModel, requireJsonObject),
+            requireJsonObject = requireJsonObject,
         )
 
         val diagnosticId = requestDiagnostics?.start(context, request, baseUrl)
@@ -971,14 +968,7 @@ class LlmClient(
             if (response.statusCode !in 200..299) {
                 throw modelApiError(response.statusCode, response.statusDescription, response.readRemainingText())
             }
-            while (true) {
-                val data = sseData(response.readUtf8Line() ?: break) ?: continue
-                if (data == "[DONE]") break
-                consumeDecodedSsePayload(
-                    data = data,
-                    decode = { json.decodeFromString<StreamChunk>(it) },
-                    onDecodeFailure = { PlatformLog.w(TAG, "Failed to parse SSE chunk (chars=${data.length})") },
-                ) { chunk ->
+            consumeModelSse(response::readUtf8Line, json) { chunk, _ ->
                     lastUsage = chunk.usage ?: lastUsage
                     val delta = chunk.choices.firstOrNull()?.delta
                     delta?.content?.takeIf { it.isNotEmpty() }?.let {
@@ -986,7 +976,6 @@ class LlmClient(
                         emit(it)
                     }
                     delta?.reasoningContent?.takeIf { it.isNotEmpty() }?.let { onReasoning?.invoke(it) }
-                }
             }
             status = "completed"
         }
@@ -1000,17 +989,11 @@ class LlmClient(
         }
     }
 
-    private fun sseData(line: String): String? {
-        if (!line.startsWith("data:")) return null
-        return line.substring(5).trimStart()
-    }
-
     internal fun modelApiError(statusCode: Int, statusDescription: String, body: String): IllegalStateException {
         modelRateLimitError(statusCode)?.let { return it }
-        val message = runCatching { json.decodeFromString<ErrorResponse>(body).error.message }
-            .getOrNull()
-            ?.takeIf { it.isNotBlank() }
-            ?: body
+        val detail = runCatching { providerError(json.parseToJsonElement(body)) }.getOrNull()
+        detail?.let { return it.asException(statusCode) }
+        val message = body.take(500).ifBlank { "模型服务返回未知错误。" }
         val status = listOf(statusCode.toString(), statusDescription.trim())
             .filter { it.isNotBlank() }
             .joinToString(" ")
@@ -1045,7 +1028,7 @@ class LlmClient(
     /**
      * Exception indicating the request can be retried.
      */
-    private class RetryableException(message: String) : Exception(message)
+    private class RetryableException(val statusCode: Int, message: String) : Exception(message)
 
     /**
      * Close the HTTP client when done.
@@ -1068,6 +1051,8 @@ internal suspend fun <T> consumeDecodedSsePayload(
 ): Boolean {
     val decoded = try {
         decode(data)
+    } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
+        throw cancelled
     } catch (error: Exception) {
         onDecodeFailure(error)
         return false

@@ -10,6 +10,8 @@
 | 业务模块、依赖配置与测试命令 | [KMP 工程说明](../kmp/README.md) |
 | 模块职责、本地请求链路、流式协议与存储 | [系统架构](architecture.md) |
 | 当前 Ktor HTTP/SSE 接口、模型设置与插件契约 | [服务端接口](server-api.md) |
+| 模型参数覆盖、连接测试、SSE 上游错误兼容 | [模型兼容说明](../README.md#模型兼容与参数覆盖)、[接口规则](server-api.md#9-模型设置) |
+| 对话事实纠错、范围、来源与撤销 | [用户入口](../README.md#对话事实纠错)、[实现机制](architecture.md#用户事实纠正)、[接口契约](server-api.md#55-用户事实纠正) |
 | 环境、签名、版本号、CI 发布和覆盖安装 | [构建与发布](build-and-release.md) |
 | 提示词源目录、打包副本与修改验证 | [提示词维护说明](../prompts/README.md) |
 | 开发规则与安全要求 | [协作规范](../AGENTS.md)、[安全政策](../SECURITY.md) |

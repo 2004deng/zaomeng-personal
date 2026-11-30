@@ -121,6 +121,8 @@ internal fun MessageContextMenu(
     onCopy: () -> Unit,
     onRegenerate: () -> Unit,
     onBranch: () -> Unit,
+    canCorrectFact: Boolean,
+    onCorrectFact: () -> Unit,
 ) {
     val actions: List<Pair<DropdownItem, () -> Unit>> = buildList {
         add(
@@ -131,6 +133,9 @@ internal fun MessageContextMenu(
                 },
             ) to onCopy,
         )
+        if (canCorrectFact) {
+            add(DropdownItem(text = "纠正事实", enabled = actionsEnabled) to onCorrectFact)
+        }
         if (canRegenerate) {
             add(
                 DropdownItem(

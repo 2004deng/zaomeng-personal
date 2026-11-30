@@ -74,6 +74,24 @@ class ChatViewModel(
         updateState = { transform -> mutableState.update(transform) },
     )
 
+    private val factCorrectionsDelegate = ChatFactCorrectionsDelegate(
+        dialogue = dialogue,
+        scope = viewModelScope,
+        currentState = { state.value },
+        updateState = { transform -> mutableState.update(transform) },
+    )
+    fun openFactCorrection(source: TranscriptItemDto) = factCorrectionsDelegate.open(source)
+    fun retryFactCorrectionPreview() = factCorrectionsDelegate.preview()
+    fun updateFactCorrectionText(text: String) = factCorrectionsDelegate.changeText(text)
+    fun updateFactCorrectionScope(scope: String) = factCorrectionsDelegate.changeScope(scope)
+    fun toggleFactCorrectionCandidate(key: String) = factCorrectionsDelegate.toggleCandidate(key)
+    fun saveFactCorrection() = factCorrectionsDelegate.save()
+    fun dismissFactCorrection() = factCorrectionsDelegate.dismissDraft()
+    fun showFactCorrections() = factCorrectionsDelegate.showHistory()
+    fun refreshFactCorrections() = factCorrectionsDelegate.refreshHistory()
+    fun dismissFactCorrections() = factCorrectionsDelegate.dismissHistory()
+    fun undoFactCorrection(id: String) = factCorrectionsDelegate.undo(id)
+
     private var loadJob: Job? = null
     private var pluginActionsJob: Job? = null
     private var loadRequestId = 0L
@@ -935,6 +953,7 @@ class ChatViewModel(
 
     private fun cancelToolRequest() {
         toolsDelegate.cancel()
+        factCorrectionsDelegate.cancel()
     }
 
     private fun cancelRecoveryRequest() {

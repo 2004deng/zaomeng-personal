@@ -27,7 +27,7 @@
 | `zaomeng-skill`、官网 `website/`、示例插件 | 有 | 已删除 |
 | 应用内更新 | 检查并下载作者 GitHub Release 的 APK | **已移除**（见下） |
 | 桌面 / iOS / Pages / 旧 Python CI | 有 | 已删除，只保留 Android CI |
-| 版本号 | `2.1.2` / code 11 | `2.1.5-personal` / code 16 |
+| 版本基线 | `2.1.2` / code 11 | `2.1.7-personal` / code 48 |
 
 打包进 APK 的提示词资源在 `kmp/app/shared/src/commonMain/composeResources/files/prompts` 与
 `kmp/server/src/androidMain/assets`，两者仍需保持一致；仓库根的 `prompts/` 只是可编辑源目录。
@@ -35,6 +35,20 @@
 ## 小说人物识别
 
 导入 TXT / EPUB 后，已配置模型且开启“导入后立即蒸馏”时，会自动识别主要人物并回填名单；可以手动增删，失败后可点“识别小说人物”重试。识别只使用开头、中间、末尾等位置的有界正文取样，最多建议 12 位人物，不保证覆盖全书所有配角。仅保存到书架时不会自动调用模型。已导入的书卷可在“继续蒸馏”页点击同一入口，从当前正文识别人物。
+
+## 对话事实纠错
+
+长按一条已提交的聊天消息，选择“纠正事实”，填写正确内容，再选择“仅当前分支”或“本书全部会话”。可以搜索并勾选冲突的固定记忆、自动记忆或剧情事实；不勾选时只添加正确事实规则。保存和撤销均在本机完成，不额外调用模型。
+
+在“会话工具 → 事实纠错 → 查看纠错记录与撤销”管理记录。纠正会在后续生成时优先于旧历史和资料；原聊天记录仍保留，撤销不覆盖后续编辑。新分支按保留的来源轮次继承分支纠错，并可独立撤销。书卷通用纠正会显示在剧情事实和时间线中。模型仍需遵循纠正规则，已经生成的台词不会自动重写。
+
+## 模型兼容与参数覆盖
+
+模型档案的高级设置支持手动选择输出 Token 参数（自动 / `max_tokens` / `max_completion_tokens`）、JSON 输出模式（自动 / 原生 JSON / 仅提示词）及可选温度（0–2）。温度留空沿用各任务默认值，手动值覆盖该档案的正式请求与测试；最大输出 Token 是硬上限，0 表示不额外限制。
+
+连接测试与能力检测使用编辑中的配置，并与正式请求共用参数解析。能力检测会发起多次模型请求、消耗少量 Token；探测预算受档案硬上限约束，过小上限或高推理预算可能导致失败。多角色 NDJSON 聊天始终不发送要求单对象的 JSON 参数。
+
+上游 SSE 支持多行 `data:`、错误事件和常见错误响应；HTTP 200 中的上游错误不会被当成连接成功或成功的空回复，429 会提示等待及减少并发。协议范围仍为 OpenAI 兼容服务；Anthropic 原生协议未实现。详细规则见[模型设置接口](docs/server-api.md#9-模型设置)。
 
 ## 为什么删掉应用内更新
 
@@ -132,16 +146,18 @@ JVM 目标只用于跑这些回归测试，不产出可分发产物。
 `kmp/app/androidApp/build.gradle.kts` 里的 `versionCode` / `versionName` 是**版本基线**；
 `kmp/ui/shared/.../AppMetadata.kt` 的 `VERSION_NAME`/`VERSION_CODE` 是「应用与支持」页展示用的副本。
 
-GitHub Actions 每次推送 `main` 会自动生成该次构建的版本：
+GitHub Actions 在 `main` 上收到满足路径条件、且未跳过 CI 的推送后，测试通过才构建并发布；实际运行时自动生成该次构建的版本：
 
 - `versionCode = 基线 + GITHUB_RUN_NUMBER`；
 - `versionName = <基线>.<GITHUB_RUN_NUMBER>`，例如 `2.1.5-personal.42`；
 - 同步改写 `AppMetadata.kt`，应用内显示的版本与 APK 一致；
-- 每次推送都创建新的 `v<versionName>` Release；同一运行号重跑时只保留 Actions 工件，不覆盖已发布版本；
+- 成功构建且对应 Release 不存在时创建新的 `v<versionName>` Release；同一运行号重跑时只保留 Actions 工件，不覆盖已发布版本；
 - Release 说明会按类型自动整理上一次 Release 以来的用户可见更新（新功能、修复、体验优化），构建与文档提交不计入；
 - 纯说明文档（Markdown、`docs/`、`LICENSE`）的推送不触发构建，需要时可在 Actions 手动运行工作流。
 
-因此日常推送无需手动改版本；只有在需要抬高基线（大的功能节点）时才同时递增
+源码推送和发布是不同授权。只同步源码、不发布时，应先完成本地验证，再使用提交消息 `[skip ci]` 跳过该次 push 工作流；不要手动触发会发布的 `Android APK` 工作流。操作细节与边界见[构建与发布](docs/build-and-release.md#3-github-actions)。
+
+因此日常 CI 出包无需手动改版本；本地出新包或需要抬高基线时，应同时递增
 `build.gradle.kts` 的 `versionCode`/`versionName` 并同步 `AppMetadata.kt`。
 
 注意：CI 包版本号高于本地基线。手机上装过 CI 包后，直接装本地低版本包会提示降级；

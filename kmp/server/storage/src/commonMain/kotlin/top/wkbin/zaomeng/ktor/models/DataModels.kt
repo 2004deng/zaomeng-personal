@@ -58,6 +58,7 @@ data class ModelProfile(
     val baseUrl: String? = null,
     @SerialName("max_tokens")
     val maxTokens: Int? = null,
+    val temperature: Double? = null,
     @SerialName("reasoning_effort")
     val reasoningEffort: String? = null,
     @SerialName("token_parameter")

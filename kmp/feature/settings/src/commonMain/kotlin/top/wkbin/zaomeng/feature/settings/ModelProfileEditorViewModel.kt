@@ -39,6 +39,7 @@ data class ModelProfileEditorUiState(
     val apiKey: String = "",
     val apiKeyConfigured: Boolean = false,
     val maxTokens: String = "0",
+    val temperature: String = "",
     val requestTimeoutSeconds: String = DEFAULT_MODEL_REQUEST_TIMEOUT_SECONDS.toString(),
     val reasoningEffort: String = "off",
     val tokenParameter: String = "auto",
@@ -53,7 +54,7 @@ data class ModelProfileEditorUiState(
         get() = original?.let {
             profileName != it.profileName || selectedCatalogId != it.selectedCatalogId || provider != it.provider ||
                 model != it.model || baseUrl != it.baseUrl || maxTokens != it.maxTokens ||
-                requestTimeoutSeconds != it.requestTimeoutSeconds ||
+                temperature != it.temperature || requestTimeoutSeconds != it.requestTimeoutSeconds ||
                 reasoningEffort != it.reasoningEffort || tokenParameter != it.tokenParameter ||
                 responseFormatMode != it.responseFormatMode || apiKey.isNotBlank()
         } ?: false
@@ -66,6 +67,7 @@ data class EditorSnapshot(
     val model: String,
     val baseUrl: String,
     val maxTokens: String,
+    val temperature: String,
     val requestTimeoutSeconds: String,
     val reasoningEffort: String,
     val tokenParameter: String,
@@ -123,11 +125,13 @@ class ModelProfileEditorViewModel(
     }
     fun updateApiKey(value: String) = update { copy(apiKey = value) }
     fun updateMaxTokens(value: String) = update { copy(maxTokens = value.filter(Char::isDigit).take(5)) }
+    fun updateTemperature(value: String) = update { copy(temperature = value.take(32)) }
     fun updateReasoningEffort(value: String) = update { copy(reasoningEffort = value) }
     fun updateRequestTimeout(value: String) = update {
         copy(requestTimeoutSeconds = value.filter(Char::isDigit).take(3))
     }
     fun updateTokenParameter(value: String) = update { copy(tokenParameter = value) }
+    fun updateResponseFormatMode(value: String) = update { copy(responseFormatMode = value) }
 
     fun discoverModels() {
         val current = state.value
@@ -169,6 +173,7 @@ class ModelProfileEditorViewModel(
                         baseUrl = request.baseUrl,
                         apiKey = request.apiKey,
                         maxTokens = request.maxTokens,
+                        temperature = request.temperature,
                         reasoningEffort = request.reasoningEffort,
                         tokenParameter = request.tokenParameter,
                         requestTimeoutSeconds = request.requestTimeoutSeconds,
@@ -199,6 +204,7 @@ class ModelProfileEditorViewModel(
                         baseUrl = request.baseUrl,
                         apiKey = request.apiKey,
                         maxTokens = request.maxTokens,
+                        temperature = request.temperature,
                         reasoningEffort = request.reasoningEffort,
                         tokenParameter = request.tokenParameter,
                         requestTimeoutSeconds = request.requestTimeoutSeconds,
@@ -312,6 +318,7 @@ class ModelProfileEditorViewModel(
     private fun validatedRequest(): SaveModelSettingsRequest? {
         val current = state.value
         val maxTokens = current.maxTokens.toIntOrNull() ?: 0
+        val temperature = current.temperature.trim().takeIf(String::isNotEmpty)?.toDoubleOrNull()
         val requestTimeout = current.requestTimeoutSeconds.toIntOrNull()
         val error = when {
             current.profileName.trim().isBlank() -> "请填写档案名称。"
@@ -319,6 +326,8 @@ class ModelProfileEditorViewModel(
             requestTimeout == null || requestTimeout !in 1..MAX_MODEL_REQUEST_TIMEOUT_SECONDS ->
                 "请求超时须在 1 到 $MAX_MODEL_REQUEST_TIMEOUT_SECONDS 秒之间。"
             maxTokens !in 0..16000 -> "最大输出 Token 需要在 0 到 16000 之间。"
+            current.temperature.isNotBlank() && (temperature == null || !temperature.isFinite() || temperature !in 0.0..2.0) ->
+                "温度需要在 0 到 2 之间，或留空使用默认值。"
             else -> ""
         }
         if (error.isNotBlank()) {
@@ -331,6 +340,7 @@ class ModelProfileEditorViewModel(
             baseUrl = current.baseUrl.trim(),
             apiKey = current.apiKey.trim(),
             maxTokens = maxTokens,
+            temperature = temperature,
             requestTimeoutSeconds = requestTimeout,
             reasoningEffort = normalizedReasoningEffort(
                 current.provider,
@@ -377,6 +387,7 @@ private fun ModelProfileDto.toEditorState(activeProfileId: String, profileCount:
         baseUrl = baseUrl,
         apiKeyConfigured = apiKeyConfigured,
         maxTokens = maxTokens.toString(),
+        temperature = temperature?.toString().orEmpty(),
         requestTimeoutSeconds = requestTimeoutSeconds.toString(),
         reasoningEffort = normalizedReasoningEffort(provider, baseUrl, model, reasoningEffort),
         tokenParameter = tokenParameter,
@@ -390,6 +401,7 @@ private fun ModelProfileEditorUiState.snapshot() = EditorSnapshot(
     model,
     baseUrl,
     maxTokens,
+    temperature,
     requestTimeoutSeconds,
     reasoningEffort,
     tokenParameter,

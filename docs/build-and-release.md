@@ -71,7 +71,7 @@ KEY_ALIAS           # keyAlias，当前为 zaomeng
 KEY_PASSWORD        # keyPassword
 ```
 
-CI 流程：
+`main` 上满足路径条件且未跳过 CI 的 push，以及手动 `workflow_dispatch`，会启动此流程；测试失败或取消时不发布。流程如下：
 
 1. 跑 Android 单测和 JVM 回归；
 2. 从 secrets 还原 keystore；
@@ -86,17 +86,29 @@ CI 流程：
 8. 若 `v<versionName>` Release 不存在，创建新 Release 并上传 APK；
 9. 若同一运行号重跑导致 Release 已存在，只保留 Actions 工件，不覆盖已发布版本。
 
-因此**代码、提示词或构建配置的推送**都会产生一个唯一版本号和一个新的 `v<versionName>` Release，
-新包的 `versionCode` 严格大于上一轮 CI 构建，可直接覆盖安装。
+因此通常的**代码、提示词或构建配置推送到 `main`**会触发测试；只有后续签名构建成功且对应 Release 不存在时才发布，不是每次推送都保证有新包。保持版本基线不回退时，递增的运行号会提高 CI `versionCode`；能否覆盖安装仍须核对手机上实际已装版本与证书。
 
 纯说明文档（`*.md`、`docs/**`、`LICENSE`）的推送不会触发构建；如果修改文档后仍需要出包，
 在 GitHub Actions 页面手动运行 `Android APK` 工作流即可（可勾选跳过测试）。
 
-需要抬高版本基线时（例如大的功能节点），仍按下面步骤修改：
+### 只推源码，不触发发布
+
+本仓库的 `Android APK` 工作流把 push 验证与自动发布串在一起。只获得提交/推送源码的许可时，不应默认触发发布：
+
+1. 先在本地完成与改动风险相符的测试、编译和必要的 APK 验证。
+2. 在推送的提交消息中包含 GitHub 支持的 `[skip ci]`，跳过该次 push 触发的 Actions；这是一次性控制，不修改仓库工作流。
+3. 只推指定分支，不推标签；不要手动运行 `workflow_dispatch`，它仍会构建并发布，且不受该提交消息的 push 跳过规则约束。
+4. 推送后核对远程分支 SHA，并记录本地验证证据与本次跳过 CI 的原因；不得把“跳过”写成“CI 验证通过”。
+
+此方式也会跳过远程测试，不能代替本地验证；受保护分支的必需检查可能保持 Pending，遇到限制应停止并说明，不强推或关闭保护。需要发布时另行确认，再手动运行现有工作流。
+
+### 版本基线
+
+本地出新包或需要抬高版本基线时（例如大的功能节点），按下面步骤修改：
 
 1. 修改 `kmp/app/androidApp/build.gradle.kts` 的 `versionCode` 和 `versionName`；
 2. 同步 `AppMetadata.kt`；
-3. 提交并推送 `main`。
+3. 本地构建/验证；若需上传源码，再按已获授权的范围提交和推送，是否触发发布按上节处理。
 
 注意：CI 自动版本号会高于本地 `build.gradle.kts` 的基线。若手机上已装 CI 包，
 本地出包需要先把本地基线提高到不低于已安装的 `versionCode`，或卸载后重装。

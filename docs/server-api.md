@@ -620,6 +620,43 @@ preflight 阶段的冲突在 SSE 开始前返回 HTTP `409`，响应体包含 `c
 
 高级对话路由通常返回会话对象，并统一补充 `transcript_count`。
 
+### 5.5 用户事实纠正
+
+客户端可从一条已提交的消息创建事实纠正。以下端点不调用外部模型，不更改原聊天记录。
+
+| 方法 | 路径 | 请求 | 成功响应 |
+|---|---|---|---|
+| POST | `/api/web/runs/{run_id}/dialogue/sessions/{session_id}/fact-corrections/preview` | `PreviewFactCorrectionRequest` | `200 FactCorrectionPreviewDto`：来源和可勾选的固定记忆、自动记忆、世界事实 |
+| GET | `/api/web/runs/{run_id}/dialogue/sessions/{session_id}/fact-corrections` | 无 | `200 FactCorrectionsResponse`，`items` 包含本书通用与当前分支的生效/已撤销记录 |
+| POST | `/api/web/runs/{run_id}/dialogue/sessions/{session_id}/fact-corrections` | `SaveFactCorrectionRequest` | `200 FactCorrectionDto` |
+| POST | `/api/web/runs/{run_id}/dialogue/sessions/{session_id}/fact-corrections/{correction_id}/undo` | 无 | `200 FactCorrectionDto`，`status=undone` |
+
+预览请求使用 `source_turn_id`、`source_speaker`、`source_message`。引用须精确等于所选真实消息的前 2000 字符（短消息传全文，保留空白），服务端按归档块核对来源。未提交或缺少轮次标识的消息不能作为来源。候选项含 `id`、`kind`（`memory` / `automatic_memory` / `world_fact`）、`text`、`source_turn_id` 和 `selected_by_default`；默认不替用户勾选。
+
+保存请求示例：
+
+```json
+{
+  "operation_id": "fix-op-1",
+  "source_turn_id": "turn-1",
+  "source_speaker": "甲",
+  "source_message": "甲已经知道乙的身份。",
+  "text": "甲此时尚不知道乙的真实身份。",
+  "scope": "session",
+  "replaced_memory_ids": [],
+  "replaced_automatic_memory_ids": [],
+  "replaced_world_fact_ids": ["fact-1"]
+}
+```
+
+`text` 为 1–1000 字符，`scope=session` 仅当前分支生效，`scope=run` 对本书现有和新建会话生效。只接受当前分支可见的候选 ID，三个选择数组合计最多 60 项。本书最多 200 条记录，每个分支及书卷通用范围各最多 20 条生效纠正，超限返回 `400` 且不会淘汰旧记录。无效来源/范围/ID 返回 `400`，书卷/会话/纠错不存在返回 `404`，损坏的纠错文档拒绝覆盖并返回 `500`。
+
+同一 `operation_id` 与相同内容重复保存返回已有记录（即使已撤销），不同内容复用该 ID 返回 `400`；重复撤销返回已有撤销结果。保存响应中断后，客户端可重放原请求或按操作 ID 查询记录，不能把其他记录当成保存成功的证据。
+
+纠错保存在书卷的 `fact_corrections.json`，通过独立系统消息约束后续聊天、代写、联想、导演及复核，明确优先于历史、原文及自动记忆，同时保留人物的知情边界。明确勾选的旧条目仅在适用范围内从生成上下文中排除；固定/自动记忆 ID 还限定来源会话，避免同名 ID 误伤其他会话。撤销只停用纠错覆盖层，不还原旧快照，不删除后续对话、用户编辑或后台更新，也不会重新生成已经写出的台词。
+
+新分支只继承保留来源轮次的分支纠错，继承副本可以独立撤销；书卷通用纠错共享。继承超限会回滚新分支。完整书卷导入/导出携带记录并重映射书卷 ID；选择“不携带会话”导出时同时排除纠错文档，避免泄露消息引用。
+
 ## 6. 章节、检索与问书
 
 ### 6.1 章节查询与 CRUD
@@ -746,7 +783,7 @@ preflight 阶段的冲突在 SSE 开始前返回 HTTP `409`，响应体包含 `c
 
 | 方法 | 路径 | 请求 | 成功响应 |
 |---|---|---|---|
-| GET | `/api/web/runs/{run_id}/world-memory` | 无 | `200 WorldMemory` |
+| GET | `/api/web/runs/{run_id}/world-memory` | 可选 `session_id`，省略仅应用书卷通用纠错 | `200 WorldMemory` |
 | POST | `/api/web/runs/{run_id}/world-memory/facts` | `SaveWorldFactRequest` | `201 WorldFact` |
 | PUT | `/api/web/runs/{run_id}/world-memory/facts/{fact_id}` | 同上 | `200 WorldFact` |
 | DELETE | `/api/web/runs/{run_id}/world-memory/facts/{fact_id}` | 无 | `200 {"status":"deleted"}` |
@@ -764,6 +801,8 @@ preflight 阶段的冲突在 SSE 开始前返回 HTTP `409`，响应体包含 `c
 ```
 
 `summary` 必填，服务端最多保留 500 字符；`location` 最多 100 字符，`time_hint` 最多 80 字符。世界记忆响应还可能包含从对话抽取的 `timeline`。
+
+GET 可传 `session_id` 应用当前分支的事实纠错与来源可见性，不传时仅应用书卷通用纠错。`source=user_correction`、`fact_id=correction-…` 的事实为只读投影，须使用纠错撤销接口管理；它不属于普通事实 CRUD。时间线以 `consistency_status=corrected`、`event_types=["fact_correction"]` 表示纠错记录，来源事件保留并标记含已纠正内容。撤销后投影自动消失。
 
 ### 7.4 原文知识
 
@@ -836,6 +875,8 @@ preflight 阶段的冲突在 SSE 开始前返回 HTTP `409`，响应体包含 `c
 
 `ModelSettings` 和各档案返回 `request_timeout_seconds`。保存、测试连接和检测模型能力的请求可提供该字段，范围为 1–300 秒，越界返回 `400`。省略时沿用对应档案值，旧档案或新档案缺省时使用 60 秒。该设置用于单次非流式模型请求，包括连接测试和非流式能力探测。
 
+`ModelSettings` 和各档案同时返回可选 `temperature`：`null` 或缺失表示沿用任务本身的温度，任务也未指定时使用 0.7；手动值范围为 0–2，必须为有限数值，越界返回 `400`。手动温度覆盖本档案所有正式模型请求及连接/能力检测，保存 `null` 可恢复默认。旧档案不需要迁移。
+
 模型发现向 OpenAI 兼容接口发送 `GET {base_url}/models`，读取 `data[].id` 并返回去重、排序后的模型 ID。接口地址留空时使用 `https://api.openai.com/v1`。密钥留空时，仅在指定档案的模型列表地址与请求地址一致时复用该档案的密钥。没有可用密钥时，向上游发送不带 `Authorization` 的请求，以支持公开的模型列表。上游返回 `401` 时，此接口返回 `502` 并提示填写或核对 API Key。请求不会保存模型设置。
 
 保存请求：
@@ -847,6 +888,7 @@ preflight 阶段的冲突在 SSE 开始前返回 HTTP `409`，响应体包含 `c
   "base_url": "https://example.com/v1",
   "api_key": "仅在请求中传输，不会出现在响应中",
   "max_tokens": 4096,
+  "temperature": null,
   "reasoning_effort": "off",
   "token_parameter": "auto",
   "response_format_mode": "auto",
@@ -858,6 +900,12 @@ preflight 阶段的冲突在 SSE 开始前返回 HTTP `409`，响应体包含 `c
 ```
 
 连接测试/能力检测请求字段相同，但没有 `profile_name`、`create_profile`、`activate_profile`。响应只返回 `api_key_configured`，绝不回传明文 API Key。
+
+正式请求、连接测试与能力探测共用请求参数解析：`token_parameter` 可为 `auto`、`max_tokens`、`max_completion_tokens`；`response_format_mode` 可为 `auto`、`json_object`、`prompt_only`。自动选择保留服务商专用规则。`max_tokens` 为档案硬上限（0 表示不额外限制），实际输出预算是任务预算与档案上限的较小值。连接/非流式能力探测使用最多 128 Token，流式探测最多 160 Token，并同样受档案硬上限约束。过小的上限或高推理预算可能导致检测失败，不会自动增加已设上限。
+
+连接测试验证 OpenAI 兼容的 `choices[].message.content`，不能仅凭 HTTP 200 或任意有效 JSON 判定成功。测试和单对象任务会根据模式应用原生 JSON 约束；正式多角色 NDJSON 聊天与 NDJSON 流式探测始终不发送 `response_format=json_object`。能力检测仅在测试单项能力时替换对应 token 参数、JSON 模式或关闭推理控制，其余沿用请求中的当前配置；检测不保存档案。
+
+上游 SSE 按事件消费，多行 `data:` 用换行合并，兼容注释、事件名、`[DONE]` 和末帧无空行。`event: error`、常见 `error`/`errors`/`code+message` 包装及 HTTP 200 错误响应会中止本次生成或使检测失败，不会成为成功的空回复；已有可见增量继续保留在上层失败处理中。429 限流返回可操作的中文提示。单个坏帧可跳过，但没有有效流式 choices 的响应失败；下游异常与协程取消继续向上传播。流式响应仍逐帧增量读取，请求超时字段目前只覆盖非流式请求。
 
 能力检测响应包括连接状态、TTFT、总耗时、真实流式支持、SSE 分块统计、NDJSON 遵循度、结构化响应与 reasoning-off 支持，以及推荐的 token/响应格式设置。
 

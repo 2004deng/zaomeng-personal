@@ -172,5 +172,18 @@ interface DialogueRepository {
         status: String,
     ): MemoryQualityReportDto
 
+    suspend fun previewFactCorrection(
+        runId: String,
+        sessionId: String,
+        request: top.wkbin.zaomeng.data.api.PreviewFactCorrectionRequest,
+    ): top.wkbin.zaomeng.data.api.FactCorrectionPreviewDto
+    suspend fun listFactCorrections(runId: String, sessionId: String): top.wkbin.zaomeng.data.api.FactCorrectionsResponse
+    suspend fun saveFactCorrection(
+        runId: String,
+        sessionId: String,
+        request: top.wkbin.zaomeng.data.api.SaveFactCorrectionRequest,
+    ): top.wkbin.zaomeng.data.api.FactCorrectionDto
+    suspend fun undoFactCorrection(runId: String, sessionId: String, correctionId: String): top.wkbin.zaomeng.data.api.FactCorrectionDto
+
     suspend fun mergeDuplicateDialogueMemories(runId: String, sessionId: String): MemoryQualityReportDto
 }

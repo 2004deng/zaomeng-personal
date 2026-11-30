@@ -135,6 +135,8 @@ fun ModelProfileEditorScreen(
     var showManualModelInput by remember { mutableStateOf(false) }
     var showMaxTokensSheet by remember { mutableStateOf(false) }
     var showReasoningEffortSheet by remember { mutableStateOf(false) }
+    var showTokenParameterSheet by remember { mutableStateOf(false) }
+    var showResponseFormatSheet by remember { mutableStateOf(false) }
     var maxTokensDraft by remember { mutableStateOf("") }
     val catalog = modelCatalogs.firstOrNull { it.id == state.selectedCatalogId }
     val canDiscoverModels = state.provider != "ollama"
@@ -299,6 +301,25 @@ fun ModelProfileEditorScreen(
                                     maxTokensDraft = state.maxTokens
                                     showMaxTokensSheet = true
                                 },
+                            )
+                            SelectionRow(
+                                title = "输出 Token 参数",
+                                value = tokenParameterLabel(state.tokenParameter),
+                                onClick = { showTokenParameterSheet = true },
+                            )
+                            SelectionRow(
+                                title = "JSON 输出约束",
+                                subtitle = "用于单对象任务；多角色 NDJSON 聊天始终按提示词输出。",
+                                value = responseFormatModeLabel(state.responseFormatMode),
+                                onClick = { showResponseFormatSheet = true },
+                            )
+                            EditorField(
+                                value = state.temperature,
+                                onValueChange = viewModel::updateTemperature,
+                                label = "采样温度（可选）",
+                                placeholder = "沿用任务默认温度",
+                                supportingText = "留空沿用各任务默认温度；手动值范围 0 到 2，覆盖本档案的模型请求和测试。",
+                                keyboardType = KeyboardType.Decimal,
                             )
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
@@ -482,6 +503,32 @@ fun ModelProfileEditorScreen(
                 onConfirm = {
                     viewModel.updateMaxTokens(maxTokensDraft)
                     showMaxTokensSheet = false
+                },
+            )
+        }
+        if (showTokenParameterSheet) {
+            ModelParameterSheet(
+                title = "输出 Token 参数",
+                selected = state.tokenParameter,
+                options = listOf("auto", "max_tokens", "max_completion_tokens"),
+                label = ::tokenParameterLabel,
+                onDismiss = { showTokenParameterSheet = false },
+                onSelect = {
+                    viewModel.updateTokenParameter(it)
+                    showTokenParameterSheet = false
+                },
+            )
+        }
+        if (showResponseFormatSheet) {
+            ModelParameterSheet(
+                title = "JSON 输出约束",
+                selected = state.responseFormatMode,
+                options = listOf("auto", "json_object", "prompt_only"),
+                label = ::responseFormatModeLabel,
+                onDismiss = { showResponseFormatSheet = false },
+                onSelect = {
+                    viewModel.updateResponseFormatMode(it)
+                    showResponseFormatSheet = false
                 },
             )
         }
@@ -779,6 +826,30 @@ private fun responseFormatModeLabel(value: String): String = when (value) {
     "json_object" -> "原生 JSON 约束"
     "prompt_only" -> "提示词 JSON 约束"
     else -> "自动 JSON 约束"
+}
+
+private fun tokenParameterLabel(value: String): String = when (value) {
+    "max_tokens" -> "max_tokens"
+    "max_completion_tokens" -> "max_completion_tokens"
+    else -> "自动选择"
+}
+
+@Composable
+private fun ModelParameterSheet(
+    title: String,
+    selected: String,
+    options: List<String>,
+    label: (String) -> String,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit,
+) {
+    OverlayBottomSheet(show = true, title = title, onDismissRequest = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 32.dp)) {
+            options.forEach { option ->
+                SheetChoiceRow(title = label(option), selected = option == selected, onClick = { onSelect(option) })
+            }
+        }
+    }
 }
 
 @Composable

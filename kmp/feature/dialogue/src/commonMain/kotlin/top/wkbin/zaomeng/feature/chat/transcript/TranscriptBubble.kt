@@ -135,6 +135,7 @@ internal fun TranscriptBubble(
     onCopy: () -> Unit,
     onRegenerate: () -> Unit,
     onBranch: () -> Unit,
+    onCorrectFact: (TranscriptItemDto) -> Unit,
 ) {
     val isUser = item.role == "user"
     val isScene = item.role == "scene"
@@ -229,6 +230,8 @@ internal fun TranscriptBubble(
                 onCopy = onCopy,
                 onRegenerate = onRegenerate,
                 onBranch = onBranch,
+                canCorrectFact = !streaming && item.turnId.isNotBlank() && item.speaker.isNotBlank() && item.message.isNotBlank(),
+                onCorrectFact = { onCorrectFact(item) },
             )
         }
         return
@@ -278,6 +281,8 @@ internal fun TranscriptBubble(
                     onCopy = onCopy,
                     onRegenerate = onRegenerate,
                     onBranch = onBranch,
+                    canCorrectFact = !streaming && item.turnId.isNotBlank() && item.speaker.isNotBlank() && item.message.isNotBlank(),
+                    onCorrectFact = { onCorrectFact(item) },
                 )
             }
         }
@@ -339,6 +344,8 @@ internal fun TranscriptBubble(
                     onCopy = onCopy,
                     onRegenerate = onRegenerate,
                     onBranch = onBranch,
+                    canCorrectFact = !streaming && item.turnId.isNotBlank() && item.speaker.isNotBlank() && item.message.isNotBlank(),
+                    onCorrectFact = { onCorrectFact(item) },
                 )
             }
         }
@@ -471,6 +478,8 @@ internal fun TranscriptBubble(
                     onCopy = onCopy,
                     onRegenerate = onRegenerate,
                     onBranch = onBranch,
+                    canCorrectFact = !streaming && item.turnId.isNotBlank() && item.speaker.isNotBlank() && item.message.isNotBlank(),
+                    onCorrectFact = { onCorrectFact(item) },
                 )
             }
         }

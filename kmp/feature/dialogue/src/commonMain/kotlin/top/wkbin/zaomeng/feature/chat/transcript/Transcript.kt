@@ -138,6 +138,7 @@ internal fun Transcript(
     onPendingRecover: () -> Unit,
     onLoadImportedSwipes: suspend (messageIndex: String, offset: Int) -> ImportedSwipePageDto,
     onBranchImportedSwipe: (messageIndex: String, swipeIndex: Int) -> Unit,
+    onCorrectFact: (TranscriptItemDto) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
@@ -332,6 +333,7 @@ internal fun Transcript(
                         },
                         onRegenerate = onRegenerate,
                         onBranch = { onBranch(item.turnId) },
+                        onCorrectFact = onCorrectFact,
                     )
                     if (item.worldBookMatches.isNotEmpty()) {
                         var expanded by rememberSaveable { mutableStateOf(false) }
@@ -421,6 +423,7 @@ internal fun Transcript(
                     onCopy = {},
                     onRegenerate = {},
                     onBranch = {},
+                    onCorrectFact = {},
                 )
             }
 

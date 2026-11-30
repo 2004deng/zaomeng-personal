@@ -14,6 +14,25 @@ import kotlin.test.assertTrue
 
 class LlmClientRequestTest {
     @Test
+    fun `profile temperature overrides task values and legacy defaults remain intact`() {
+        assertEquals(0.2, LlmClient.resolveRequestTemperature(mapOf("temperature" to "0.2"), 0.9))
+        assertEquals(0.0, LlmClient.resolveRequestTemperature(mapOf("temperature" to "0"), 0.9))
+        assertEquals(0.9, LlmClient.resolveRequestTemperature(emptyMap(), 0.9))
+        assertEquals(0.7, LlmClient.resolveRequestTemperature(emptyMap(), null))
+        listOf("NaN", "Infinity", "-1", "3", "bad").forEach {
+            assertEquals(0.9, LlmClient.resolveRequestTemperature(mapOf("temperature" to it), 0.9))
+        }
+    }
+
+    @Test
+    fun `configured token limits cap tasks without removing their smaller budgets`() {
+        assertEquals(5, LlmClient.resolveRequestMaxTokens(mapOf("max_tokens" to "5"), 128))
+        assertEquals(128, LlmClient.resolveRequestMaxTokens(mapOf("max_tokens" to "512"), 128))
+        assertEquals(512, LlmClient.resolveRequestMaxTokens(mapOf("max_tokens" to "512"), null))
+        assertEquals(null, LlmClient.resolveRequestMaxTokens(mapOf("max_tokens" to "0"), null))
+    }
+
+    @Test
     fun `senseNova gateway uses max_tokens and maps reasoning levels safely`() {
         val baseUrl = "https://token.sensenova.cn/v1"
 

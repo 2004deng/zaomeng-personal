@@ -16,7 +16,11 @@ class KtorWorldMemoryClient(
     private val http: KtorHttpClientProvider,
     private val endpointProvider: BackendEndpointProvider,
 ) {
-    suspend fun get(runId: String): WorldMemoryDto = request { endpoint -> http.client.get(base(endpoint, runId)) }.body()
+    suspend fun get(runId: String, sessionId: String? = null): WorldMemoryDto = request { endpoint ->
+        http.client.get(base(endpoint, runId)) {
+            if (sessionId != null) url.parameters.append("session_id", sessionId)
+        }
+    }.body()
 
     suspend fun save(runId: String, factId: String, payload: SaveWorldFactRequest): WorldFactDto = request { endpoint ->
         val url = base(endpoint, runId) + "/facts" + factId.takeIf(String::isNotBlank)?.let { "/${it.encodeURLPathPart()}" }.orEmpty()

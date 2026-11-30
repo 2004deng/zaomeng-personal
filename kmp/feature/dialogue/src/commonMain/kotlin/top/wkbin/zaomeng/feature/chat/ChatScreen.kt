@@ -326,6 +326,7 @@ fun ChatScreen(
                                 includeInnerThoughts = state.includeInnerThoughts,
                                 onRegenerate = viewModel::correctLatest,
                                 onBranch = viewModel::branchFromTurn,
+                                onCorrectFact = viewModel::openFactCorrection,
                                 onPendingRetry = viewModel::retryLastSend,
                                 onPendingEdit = viewModel::discardFailedSend,
                                 onPendingReconcile = viewModel::reconcileUnknownSend,
@@ -378,7 +379,23 @@ fun ChatScreen(
                 onMergeDuplicateMemories = viewModel::mergeDuplicateMemories,
                 onRelationLock = viewModel::setRelationLock,
                 onOpenStoryRecap = onOpenStoryRecap,
+                onOpenFactCorrections = { toolsOpen = false; viewModel.showFactCorrections() },
             )
+        }
+
+        state.factCorrectionDraft?.let { draft ->
+            FactCorrectionEditor(
+                draft = draft,
+                onTextChange = viewModel::updateFactCorrectionText,
+                onScopeChange = viewModel::updateFactCorrectionScope,
+                onToggleCandidate = viewModel::toggleFactCorrectionCandidate,
+                onRetryPreview = viewModel::retryFactCorrectionPreview,
+                onSave = viewModel::saveFactCorrection,
+                onDismiss = viewModel::dismissFactCorrection,
+            )
+        }
+        if (state.factCorrectionsVisible) {
+            FactCorrectionsDialog(state, viewModel::refreshFactCorrections, viewModel::undoFactCorrection, viewModel::dismissFactCorrections)
         }
 
         if (state.toolOptions.isNotEmpty()) {

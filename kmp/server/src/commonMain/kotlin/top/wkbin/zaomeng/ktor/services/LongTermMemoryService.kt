@@ -143,10 +143,13 @@ internal class LongTermMemoryService(
         if (queryText.isBlank()) return@withLock emptyList()
         val entries = read(runId, sessionId)["entries"]?.jsonArray.orEmpty()
             .mapNotNull { runCatching { it.jsonObject }.getOrNull() }
+        // Read the overlay for every retrieval: background append/replay can never erase it.
+        val corrections = FactCorrectionService(storage).projection(runId, sessionId)
         val scorer = retrievalStrategy.prepare(queryText)
         val selected = entries
             .mapNotNull { raw ->
                 val entry = raw
+                if (corrections.excludesAutomaticMemory(entry["memory_id"]?.jsonPrimitive?.contentOrNull.orEmpty())) return@mapNotNull null
                 if (entry["enabled"]?.jsonPrimitive?.contentOrNull == "false") return@mapNotNull null
                 if (entry["status"]?.jsonPrimitive?.contentOrNull in setOf("stale", "conflict")) return@mapNotNull null
                 val text = entry["text"]?.jsonPrimitive?.contentOrNull.orEmpty()

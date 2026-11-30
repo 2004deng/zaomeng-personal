@@ -78,6 +78,16 @@ flowchart LR
 - `complete`：提交成功，携带轻量 session 和本轮 transcript 增量；
 - `failure`：失败信息及可重试标志。
 
+## 模型参数与上游兼容
+
+模型档案的 DTO 位于 `core/contracts`，持久化模型位于 `server/storage`；保存、连接测试和能力检测由 `SettingsManagementService` 编排，`ModelProfileEditorViewModel` 传递编辑中的相同参数。模型 Key 继续走安全存储，不进入档案响应。
+
+`LlmClient` 的非流式、callback/Flow 流式、连接测试和能力探测共用请求构造。档案温度可选，显式设置时覆盖任务温度，留空沿用任务默认；输出预算取任务预算与档案上限的较小值。Token 参数和单对象 JSON 模式保留服务商自动规则，也可由用户覆盖。NDJSON 不属于单个 JSON 对象，聊天及 NDJSON 探测不会发送 `response_format=json_object`。
+
+连接测试检查兼容响应结构，能力探测仅替换正在测试的能力参数，不保存设置。模型侧 `ModelSseReader` 按帧合并多行 `data:`，`consumeModelSse` 统一处理上游错误、DONE、用量与增量；它与本地客户端接收的 `status/delta/reset/complete/failure` 是不同协议层。上游错误及时终止，不被当成成功空回复；孤立坏帧可以跳过，下游异常与取消直接传播，首个完整事件不等待 EOF。
+
+协议限制和参数范围见[模型设置契约](server-api.md#9-模型设置)。档案请求超时目前只用于非流式请求；原生 Anthropic 协议和 tool/function calling 未实现。
+
 ## 提示词与上下文
 
 `DialoguePayloadBuilder` 汇总运行状态，`DialoguePromptBuilder` 负责压缩和分区。上下文主要包括：
@@ -95,6 +105,16 @@ flowchart LR
 - [Android 服务端 assets](../kmp/server/src/androidMain/assets/)。
 
 维护时按相同相对路径同步源文件与两处内置副本。Android 的 `AndroidPromptSource` 优先读取 assets；修改源目录后需同步资源并重新打包才能在默认 APK 运行环境中生效。详细加载方式与验证命令见[提示词维护说明](../prompts/README.md)。
+
+## 用户事实纠正
+
+聊天消息的“纠正事实”把来源引用、正确事实、作用范围与所选替代条目记录在书卷的 `fact_corrections.json`。它是 Room 文档存储中的单独业务文档，经过 `StorageService` 路径锁原子更新；没有新增领域表或数据库版本迁移。旧存档没有该文件时行为保持兼容。
+
+生成时读取适用于当前会话的生效记录，在普通/角色卡聊天、代写、联想、导演和复核消息末尾加入独立系统规则，明确用户纠正优先于历史、人物资料、原文及自动记忆，且不授予角色额外知情权。固定/自动记忆只按来源会话及被选 ID 排除，世界事实及同源知识账本按选择投影排除；原数据不被破坏性重写。
+
+`session` 范围隔离当前分支，`run` 范围适用于本书全部会话。新分支只复制来源轮次仍被保留的分支纠错，副本独立撤销。保存以 operation ID 幂等，撤销只改变记录状态，不把旧快照覆盖到之后的用户修改。世界事实与时间线接口根据可选会话参数展示纠错结果及来源标记。
+
+完整书卷包携带纠错文档，导入时重映射书卷 ID；不携带会话的导出同时排除纠错文档。所有记录上限与选择上限明确拒绝超限，不自动丢弃用户事实。接口见[事实纠正契约](server-api.md#55-用户事实纠正)。
 
 ## 原文检索
 

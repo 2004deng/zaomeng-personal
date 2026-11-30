@@ -172,6 +172,37 @@ fun Route.dialogueAdvancedRoutes(service: DialogueAdvancedService) {
         call.respond(HttpStatusCode.OK, service.mergeDuplicateMemories(runId, sessionId))
     }
 
+    post("/api/web/runs/{run_id}/dialogue/sessions/{session_id}/fact-corrections/preview") {
+        val (runId, sessionId) = requireRunAndSession()
+        val request = call.receive<top.wkbin.zaomeng.data.api.PreviewFactCorrectionRequest>()
+        runRouteGeneric(call) {
+            withContext(platformIoDispatcher) { service.previewFactCorrection(runId, sessionId, request) }
+        }
+    }
+
+    get("/api/web/runs/{run_id}/dialogue/sessions/{session_id}/fact-corrections") {
+        val (runId, sessionId) = requireRunAndSession()
+        runRouteGeneric(call) {
+            withContext(platformIoDispatcher) { service.listFactCorrections(runId, sessionId) }
+        }
+    }
+
+    post("/api/web/runs/{run_id}/dialogue/sessions/{session_id}/fact-corrections") {
+        val (runId, sessionId) = requireRunAndSession()
+        val request = call.receive<top.wkbin.zaomeng.data.api.SaveFactCorrectionRequest>()
+        runRouteGeneric(call) {
+            withContext(platformIoDispatcher) { service.saveFactCorrection(runId, sessionId, request) }
+        }
+    }
+
+    post("/api/web/runs/{run_id}/dialogue/sessions/{session_id}/fact-corrections/{correction_id}/undo") {
+        val (runId, sessionId) = requireRunAndSession()
+        val correctionId = call.parameters["correction_id"].orEmpty()
+        runRouteGeneric(call) {
+            withContext(platformIoDispatcher) { service.undoFactCorrection(runId, sessionId, correctionId) }
+        }
+    }
+
     // POST .../sessions/{session_id}/suggest
     post("/api/web/runs/{run_id}/dialogue/sessions/{session_id}/suggest") {
         val (runId, sessionId) = requireRunAndSession()
