@@ -1,5 +1,7 @@
 # 代码审查报告 · 全局（全仓）
 
+> 历史审查快照（2026-11-18）：覆盖范围包含现已移除的 Python/Web、skill 和旧模块。下文缺陷、修复状态与路径需结合当前源码复核；当前开发入口见[文档导航](README.md)。
+
 - 审查工具：alibaba/open-code-review（`ocr` v1.13.10），委派模式（`ocr` 文件选择 + 内置规则清单，规则由 `ocr rules check` 解析；LLM 网关 120.46.87.99:8080 本次返回 502，故未走 `ocr scan` 的 LLM 路径）
 - 审查时间：2026-11-18
 - 审查范围：全仓 881 个可审文件（`kmp/server` 一并重审），覆盖 Python 旧后端、Web 旧前端、KMP 客户端、Ktor 服务端、Room 存储、skill 包、脚本与 CI

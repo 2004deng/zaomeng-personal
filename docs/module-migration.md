@@ -1,4 +1,7 @@
-# KMP 模块迁移计划
+# KMP 模块迁移记录
+
+> 本文保留模块分层与迁移过程，批次中的模块名、更新功能和平台范围反映当时状态。当前模块以 [settings.gradle.kts](../kmp/settings.gradle.kts) 和[系统架构](architecture.md)为准。
+> 个人版仅交付 Android APK，应用内更新已移除；JVM 目标用于回归测试。开发入口见 [KMP 工程说明](../kmp/README.md)与[文档导航](README.md)。
 
 ## 目标依赖方向
 
@@ -12,7 +15,7 @@ app:* -> server -> core:contracts / core:runtime / plugins-api
 - `core:contracts` 只承载跨层 DTO、稳定契约和纯值类型，禁止依赖 UI、Ktor、Room 或平台 API。
 - `core:domain` 承载用例和 Gateway；用例依赖 Gateway，不依赖具体 `ZaomengRepository`。
 - `core:runtime` 承载应用运行时的跨平台抽象，如嵌入式后端控制、端点和安全存储契约。
-- `data:remote` 承载 Ktor 客户端、SSE、在线书库下载、更新检查、流式文件读写和 KMP DataStore 偏好存储。
+- `data:remote` 承载 Ktor 客户端、SSE、在线书库下载、流式文件读写和 KMP DataStore 偏好存储。
 - `data:repository` 承载面向应用的 Repository 实现；它可组合 `data:remote`、运行时抽象和 domain Gateway，但不依赖 UI。
 - `server` 承载嵌入式 Ktor、模型编排、Room 和本地业务服务，不能被 `core:*` 或 `data:*` 反向依赖。
 
@@ -50,4 +53,4 @@ app:* -> server -> core:contracts / core:runtime / plugins-api
 - 不出现从 `core:*` 或 `data:*` 指向 `app:*`、`server` 的 Gradle 依赖。
 - 接口、客户端和服务端契约变更同步更新 `docs/server-api.md`。
 - 涉及 Room schema 的批次必须同时提供迁移与回归测试。
-- 至少执行 `git diff --check`、相关模块 JVM 测试和 Android 编译；macOS CI 补 iOS 编译。
+- 个人版至少执行 `git diff --check`、相关模块 JVM 测试和 Android 编译；具体命令见 [KMP 工程说明](../kmp/README.md)。

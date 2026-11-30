@@ -1,7 +1,20 @@
 # 造梦（个人自用 APK 版）
 
 这是 [wkbin/zaomeng](https://github.com/wkbin/zaomeng) 的个人自用重构：**只保留 Android APK 一条交付路径**。
-业务功能、共享 UI、内嵌 Ktor + Room 后端与提示词资源都保持原样，删掉的是与手机端使用无关的部分。
+项目包含小说导入与人物蒸馏、多角色对话和剧情创作；Compose UI 与 Ktor + Room 后端都运行在手机中。
+
+## 目录与阅读入口
+
+| 想做什么 | 从哪里开始 |
+| --- | --- |
+| 找业务代码、模块和测试命令 | [KMP 工程说明](kmp/README.md)；源码位于 [kmp/](kmp/) |
+| 查架构、接口、数据结构和设计记录 | [文档导航](docs/README.md) |
+| 配置签名、构建与发布 APK | [构建与发布](docs/build-and-release.md) |
+| 修改内置提示词 | [提示词维护说明](prompts/README.md)；源文件位于 [prompts/](prompts/) |
+| 修改自动构建与发布流程 | [GitHub Actions 工作流](.github/workflows/) |
+| 了解开发约束与安全规则 | [协作规范](AGENTS.md)与[安全政策](SECURITY.md) |
+
+文档导航区分当前开发入口、设计决策和历史记录。旧审查报告中的问题状态需结合当前源码与验证结果核对。
 
 ## 这个版本改了什么
 
@@ -124,7 +137,8 @@ GitHub Actions 每次推送 `main` 会自动生成该次构建的版本：
 - `versionCode = 基线 + GITHUB_RUN_NUMBER`；
 - `versionName = <基线>.<GITHUB_RUN_NUMBER>`，例如 `2.1.5-personal.42`；
 - 同步改写 `AppMetadata.kt`，应用内显示的版本与 APK 一致；
-- 每次推送都创建新的 `v<versionName>` Release；同一运行号重跑时只保留 Actions 工件，不覆盖已发布版本。
+- 每次推送都创建新的 `v<versionName>` Release；同一运行号重跑时只保留 Actions 工件，不覆盖已发布版本；
+- Release 说明会按类型自动整理上一次 Release 以来的用户可见更新（新功能、修复、体验优化），构建与文档提交不计入。
 
 因此日常推送无需手动改版本；只有在需要抬高基线（大的功能节点）时才同时递增
 `build.gradle.kts` 的 `versionCode`/`versionName` 并同步 `AppMetadata.kt`。

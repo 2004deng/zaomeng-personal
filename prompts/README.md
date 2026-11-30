@@ -1,89 +1,50 @@
-# Prompts 提示词配置
+# 提示词维护说明
 
-本目录存放所有 LLM 提示词配置，采用 YAML 格式，方便 Python 和 Kotlin 代码共享。
+本目录是造梦 Android/KMP 项目的可审阅提示词源目录。Kotlin 的 `PromptLoader` 已用于运行时加载；文件按用途分为 YAML 配置与 Markdown 整篇提示词。开发约束见[提示词规则](AGENTS.md)，项目入口见[根目录说明](../README.md)。
 
-## 目录结构
+## 按用途查找
 
-```
-prompts/
-├── dialogue/              # 对话相关提示词
-│   ├── director.yaml      # 对话导演模式
-│   ├── suggestions.yaml   # 对话建议生成
-│   ├── consistency_review.yaml  # 一致性审校
-│   └── inner_thought_rule.yaml  # 读心功能规则
-│   └── turn_system.yaml   # 回复/建议的 system 文本块（KNOWLEDGE_BOUNDARY 等）
-├── chapters/              # 章节相关
-│   ├── novel_rewrite.yaml # 小说改写（system）
-│   ├── rewrite_user.yaml  # 章节改写 user 模板
-│   └── ask.yaml           # 问书卷 user 模板
-├── review/                # 审校和生成
-│   ├── persona_completion.yaml  # 人物资料补全
-│   ├── scene_card_generation.yaml  # 场景卡生成
-│   └── self_card_generation.yaml   # 角色卡生成
-│   ├── card_instructions.yaml  # 卡片生成 user 指令
-│   └── persona_suggest.yaml    # 字段补全 user 模板
-├── distill/               # 蒸馏/关系 guidance 文本块（YAML）
-│   └── guidance.yaml
-├── loader.py              # Python 加载器
-└── README.md              # 本文件
-```
+| 目录 | 内容 |
+| --- | --- |
+| [dialogue/](dialogue/) | 多角色对话、导演、建议、一致性审校、读心、历史检索和会话投影 |
+| [chapters/](chapters/) | 章节改写和问书卷 |
+| [review/](review/) | 人物补全、字段建议、场景卡和角色卡生成 |
+| [distill/](distill/) | 人物蒸馏、关系、输出结构、校验与资料修复 |
 
-> 蒸馏/关系的整篇文档类提示词（`distill_prompt.md`、`relation_prompt.md` 与 `references/*.md`）
-> 保持 Markdown，位于 `zaomeng-skill/prompts/` 与 `zaomeng-skill/references/`，不转 YAML——
-> 它们是完整的技能文档、无参数化，Python 直接读取；Ktor 通过 `PromptLoader.loadRawPrompt`
-> 读取（assets 优先，回退 `zaomeng-skill/`）。
+YAML 保存可组合的规则、输出约束和带占位符的模板；Markdown 保存完整提示词，由 `loadRawPrompt` 按相对路径读取。蒸馏 Markdown 已位于 [distill/](distill/)，维护时直接使用本目录。
 
-## 使用方式
+## 源文件与打包副本
 
-### Python
+相同提示词有三个维护位置，以本目录为可审阅源：
 
-```python
-from prompts.loader import (
-    get_dialogue_director_prompt,
-    get_dialogue_suggestions_prompt,
-    get_consistency_review_prompt,
-    get_novel_rewrite_prompt,
-    # ...
-)
+| 位置 | 作用 |
+| --- | --- |
+| [仓库根 prompts/](./) | 编辑、审阅及 JVM 开发/测试读取 |
+| [共享 Compose 资源](../kmp/app/shared/src/commonMain/composeResources/files/prompts/) | 共享资源读取与资源回归测试 |
+| [Android 服务端 assets](../kmp/server/src/androidMain/assets/) | Android 内嵌服务的默认提示词资源 |
 
-# 获取对话导演提示词
-prompt = get_dialogue_director_prompt(option_count=3, retry=False)
+修改时保持三个位置的相对路径和内容一致。例如修改 [director.yaml](dialogue/director.yaml) 时，两处内置副本都使用相同的相对路径。
 
-# 获取章节改写提示词
-rewrite_prompt = get_novel_rewrite_prompt()
+## 实际加载方式
+
+- Android 的 [AndroidPromptSource](../kmp/server/src/androidMain/kotlin/top/wkbin/zaomeng/platform/AndroidPromptSource.kt) 优先读取 APK assets，文件系统路径作为回退。修改内置资源后需要重新构建并安装 APK。
+- JVM 回归测试的 [JvmPromptSource](../kmp/server/src/jvmMain/kotlin/top/wkbin/zaomeng/platform/JvmServerPlatform.kt) 优先读取仓库根提示词，随后回退到 classpath 中的 Compose 资源。
+- [ResPromptSource](../kmp/app/shared/src/commonMain/kotlin/top/wkbin/zaomeng/app/shared/ResPromptSource.kt) 可通过 `ZAOMENG_PROMPTS_DIR` 读取指定目录；该变量仅作用于使用此实现的开发运行环境。
+
+目录中的 [loader.py](loader.py) 与 [__init__.py](__init__.py) 是保留的 Python 辅助加载文件。Android APK 的构建和运行使用 Kotlin 实现。
+
+## 修改与验证
+
+1. 在源目录修改 YAML 或 Markdown，并同步两处打包副本。
+2. 保持调用方需要的配置键、占位符、字段类型及必填字段；调整模板时检查 [PromptLoader](../kmp/server/llm/src/commonMain/kotlin/top/wkbin/zaomeng/ktor/services/PromptLoader.kt) 的读取与替换逻辑。
+3. 多角色对话输出使用 NDJSON，每行一个含 `speaker`、`message` 的对象，可选 `inner_thought`；保持提示词与调用方的输出约束一致。
+4. 比较三个位置的对应文件内容；输出协议变化时补充解析器或 prompt builder 的相关回归测试。
+
+从 [KMP 工程目录](../kmp/) 运行相关测试：
+
+```bash
+./gradlew :server:llm:jvmTest :server:jvmTest :app:shared:jvmTest \
+  --no-daemon --stacktrace --console=plain
 ```
 
-### Kotlin（未来实现）
-
-```kotlin
-// 使用 kotlinx.serialization 和 kaml 解析 YAML
-val config = PromptLoader.load("dialogue", "director")
-val systemPrompt = config["system_prompt"] as String
-```
-
-## 迁移进度
-
-| 文件 | 原始位置 | 状态 |
-|------|---------|------|
-| director.yaml | src/web/chat/helpers.py:1187 | ✅ 已提取 |
-| suggestions.yaml | src/web/chat/helpers.py:1106 | ✅ 已提取 |
-| consistency_review.yaml | src/web/chat/helpers.py:1649 | ✅ 已提取 |
-| novel_rewrite.yaml | src/web/service_facades/chapters.py:19 | ✅ 已提取 |
-| scene_card_generation.yaml | src/web/review/scene_cards.py | ✅ 已提取 |
-| self_card_generation.yaml | src/web/review/self_cards.py | ✅ 已提取 |
-| persona_completion.yaml | src/web/review/persona_completion.py | ✅ 已提取 |
-| inner_thought_rule.yaml | src/web/chat/helpers.py:21 | ✅ 已提取 |
-
-## 设计原则
-
-1. **单一职责**：每个 YAML 文件对应一个具体的提示词场景
-2. **结构化**：使用 YAML 的层级结构组织复杂提示词
-3. **可复用**：提取公共部分（如 retry_instruction）
-4. **可扩展**：支持参数化（如 option_count）
-5. **跨语言**：YAML 格式便于 Python 和 Kotlin 共享
-6. **版本控制**：提示词变更可追溯
-
-## 待迁移
-
-- 蒸馏相关提示词（src/web/prompts/builders.py）
-- 其他散落在代码中的硬编码提示词
+要检查提示词在 APK 中的实际效果，还需按[构建与发布](../docs/build-and-release.md)重新打包、安装并验证相关功能。

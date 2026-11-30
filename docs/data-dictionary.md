@@ -1,11 +1,10 @@
-# 内部数据字典
+# 内部数据字典（旧数据兼容）
 
 更新时间：2026-08-11
 
-> 维护范围：本文主要用于旧 Python/Web 数据与书卷包兼容。当前 KMP/Room 总体设计见
-> [`architecture.md`](architecture.md)；字段真相仍以当前序列化模型和实现为准。
+> 兼容参考：本文记录旧 Python/Web 数据与书卷包结构，旧源码路径按历史位置保留。当前 KMP/Room 总体设计见[系统架构](architecture.md)，字段以当前序列化模型与实现为准；其他资料见[文档导航](README.md)。
 
-这份文档只描述当前主线里最值得稳定下来的几类核心结构：
+这份文档记录原版本中的几类核心结构，供旧格式兼容参考：
 
 1. `run manifest`
 2. `package manifest`
@@ -25,9 +24,9 @@
 
 主文件来源：
 
-- [creation.py](../src/web/run_ops/creation.py)
-- [store.py](../src/web/manifest/store.py)
-- [views.py](../src/web/manifest/views.py)
+- `src/web/run_ops/creation.py`
+- `src/web/manifest/store.py`
+- `src/web/manifest/views.py`
 
 磁盘位置：
 
@@ -114,7 +113,7 @@ source of truth（已落地）：
 
 主文件来源：
 
-- [packages.py](../src/web/run_ops/packages.py)
+- `src/web/run_ops/packages.py`
 
 压缩包内路径：
 
@@ -175,7 +174,7 @@ source of truth（已落地）：
 
 主文件来源：
 
-- [service.py](../src/web/chat/service.py)
+- `src/web/chat/service.py`
 
 磁盘位置：
 
@@ -251,7 +250,7 @@ source of truth 建议：
 主文件来源：
 
 - [SceneProgressState.kt](../kmp/server/src/commonMain/kotlin/top/wkbin/zaomeng/ktor/services/SceneProgressState.kt)
-- [service.py（旧实现）](../src/web/chat/service.py)
+- 旧实现：`src/web/chat/service.py`
 
 `state` 是会话运行态唯一真相。
 
@@ -384,7 +383,7 @@ source of truth 建议：
 
 来源：
 
-- [service.py](../src/web/chat/service.py)
+- `src/web/chat/service.py`
 
 定位：
 

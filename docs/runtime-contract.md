@@ -1,9 +1,9 @@
-# Runtime Contract
+# 旧 Python/Web 运行约定（历史）
 
 更新时间：2026-05-20
 
-> 维护范围：本文约束仍可使用的旧 Python/Web 与 skill 发布入口。当前 KMP 应用架构、
-> 本地存储和模型运行路径见 [`architecture.md`](architecture.md)。
+> 历史资料：本文记录旧 Python/Web 与 skill 发布入口的运行边界，这些入口已从个人版移除。下文命令和路径保留作历史与兼容参考。
+> 当前 Android/KMP 架构见[系统架构](architecture.md)，安装与升级流程见[构建与发布](build-and-release.md)，其他资料见[文档导航](README.md)。
 
 这份文档只描述运行期边界，不讨论产品路线。
 目标是把安装、更新、运行、导入导出这些入口的职责固定下来，减少后续继续散开。

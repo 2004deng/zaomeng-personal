@@ -1,6 +1,6 @@
 # 系统架构
 
-本文档描述造梦当前 KMP 主实现。旧 Python/Web 目录仅作为行为基线，不属于新功能的目标架构。
+本文档描述造梦个人版的 Android/KMP 主实现。交付物为 Android APK；JVM 目标用于回归测试。旧 Python/Web 与桌面、iOS 入口已移除。其他说明见[文档导航](README.md)。
 
 ## 总览
 
@@ -30,7 +30,7 @@ flowchart LR
 | `core/contracts` | 跨层 DTO、稳定契约和纯值类型 |
 | `core/domain` | 用例与依赖倒置的 Gateway 契约 |
 | `core/runtime` | 嵌入式后端、端点与安全存储等运行时抽象 |
-| `data/remote` | Ktor API client、SSE、在线书库下载、更新检查、流式文件读写和偏好存储 |
+| `data/remote` | Ktor API client、SSE、在线书库下载、流式文件读写和偏好存储 |
 | `data/repository` | 应用 Repository 实现与 domain Gateway 适配 |
 | `ui/shared` | 主题、跨平台 UI 辅助、平台能力 actual 与共享展示模型 |
 | `feature/books` | 书卷域 Screen/ViewModel：书架、在线书库、导入、继续蒸馏、原文知识、书卷详情 |
@@ -89,7 +89,12 @@ flowchart LR
 - 当前输入及插件增强；
 - 原作动态检索出的少量证据。
 
-提示词源位于 `prompts/`，Android 内置副本位于 `kmp/server/src/androidMain/assets/`。两份内容必须同步。
+提示词源位于 [prompts/](../prompts/)，随 APK 打包的资源有两处：
+
+- [共享 Compose 资源](../kmp/app/shared/src/commonMain/composeResources/files/prompts/)；
+- [Android 服务端 assets](../kmp/server/src/androidMain/assets/)。
+
+维护时按相同相对路径同步源文件与两处内置副本。Android 的 `AndroidPromptSource` 优先读取 assets；修改源目录后需同步资源并重新打包才能在默认 APK 运行环境中生效。详细加载方式与验证命令见[提示词维护说明](../prompts/README.md)。
 
 ## 原文检索
 
@@ -123,11 +128,8 @@ session manifest 只保留近期 transcript。当条目超过阈值时，旧条�
 
 ## 安全边界
 
-- 模型 API key 存在平台安全存储，不进入 Room 文档或导出包：Android 用 Keystore 加密，
-  Windows 桌面用 DPAPI（当前用户）加密后写入 `secrets.properties`；macOS 桌面存系统 Keychain
-  （service 固定、account = key，`secrets.properties` 只保留 `keychain:` 标记）；iOS 存 Keychain
-  （`AfterFirstUnlockThisDeviceOnly`）。历史明文条目首次加载时自动迁移并保留 `.legacy` 备份；
-  从其他平台/账户复制过来的文件因无法解出会按“未配置密钥”处理。Linux 桌面目前退化为受限目录下的文件存储。
+- Android 的模型 API key 经 `ModelApiKeyService` 和平台安全存储访问，使用 Android Keystore 加密，不进入 Room 业务文档或导出包。
+- JVM 中保留的平台实现用于回归测试；发布产物仅为 Android APK。
 - ZIP、插件、模型响应、用户文本和路径参数全部视为不可信输入。
 - 本地服务只为应用提供接口，不应暴露为公共网络服务。
 - 诊断日志只记录截断文本和阶段指标，避免泄露完整原文、对话或密钥。

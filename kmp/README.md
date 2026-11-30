@@ -21,14 +21,21 @@ kmp/
 ├── plugins-api/、builtin-plugins/
 ```
 
-JVM 目标保留下来供 `jvmTest` 回归测试使用，不产出桌面分发包。
+JVM 目标保留下来供 `jvmTest` 回归测试使用，不产出桌面分发包。模块列表以 [settings.gradle.kts](settings.gradle.kts) 为准，依赖版本统一维护在 [libs.versions.toml](gradle/libs.versions.toml)。
+
+## 开发入口
+
+- [系统架构](../docs/architecture.md)：模块职责、本地请求链路与流式协议。
+- [服务端接口](../docs/server-api.md)：当前 HTTP/SSE 契约；[旧数据字典](../docs/data-dictionary.md)用于历史书卷包兼容参考。
+- [构建与发布](../docs/build-and-release.md)：环境、签名、版本号和 GitHub Actions。
+- [文档导航](../docs/README.md)：设计决策、历史审查与迁移记录。
 
 ## 构建
 
 需要 JDK 21 与 Android SDK（compileSdk 37 / targetSdk 36 / minSdk 24）。
 
 ```bash
-# 签名配置见仓库根 README 的「签名」一节
+# 从本目录运行；先按「构建与发布」文档准备 SDK 和签名
 ./gradlew :app:androidApp:assembleRelease
 ./gradlew :app:androidApp:assembleDebug
 
@@ -46,4 +53,4 @@ APK 输出在 `app/androidApp/build/outputs/apk/{release,debug}/`。
 - `app/shared/src/commonMain/composeResources/files/prompts/**`
 - `server/src/androidMain/assets/**`
 
-开发时可用环境变量 `ZAOMENG_PROMPTS_DIR` 指向仓库根 `prompts/` 直接读文件，免去重新打包。
+仓库根 [prompts/](../prompts/) 是可编辑源目录。Android 默认通过 `AndroidPromptSource` 优先读取 assets，修改内置资源后需要重新打包；`ZAOMENG_PROMPTS_DIR` 仅作用于使用 `ResPromptSource` 的开发环境。具体文件位置、同步步骤和验证命令见[提示词维护说明](../prompts/README.md)。
