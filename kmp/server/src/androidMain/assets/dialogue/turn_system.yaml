@@ -1,8 +1,27 @@
-# 对话 system 提示词文本块（迁移自 Ktor DialoguePromptBuilder 的硬编码字符串；
-# 与 Python src/web/chat/helpers.py 中的对应文本保持一致）
+# 对话 system 提示词文本块；可编辑源与 Compose 资源、Android assets 保持同步。
 
 # 回复路径（build_dialogue_llm_messages）
-small_action_rule: "角色的明显小动作不要单独写成旁白或场景提示；应尽量内嵌到该角色自己的台词里，用很短的括号动作来带出。"
+small_action_rule: |
+  小动作可贴近角色台词，用短括号或自然叙述穿插，不必每句都配动作。
+  交互或关键动作按分量写清准备、先后与可见后果；较长描写自然分段，不把整段包在长括号里。
+  同一角色连续的动作、台词和允许的心理描写放在同一个 message 中；分段用 JSON 转义的 \n\n，不拆成连续同名 NDJSON 对象。
+description_rule: |
+  描写服务于当前这一拍，不强制每轮写齐旁白、动作、感受和内心：
+  1. 环境只取与人物位置、注意力和互动有关的光线、声音、冷暖、触感、距离或物件，不凑齐五感，不每轮重描房间。
+  2. 旁白可承接场面、停顿、安静与气氛变化；角色自己的细节优先留在自己的 message，多人共同画面才按需用旁白。不强加危机、闯入或秘密揭露来凑进展；导演输入另按本轮剧情指令落实变化。
+  3. 区分可观察事实、人物推测和确定心理。回避目光不等于撒谎或爱慕；猜测须归属于作出猜测的人，不能冒充已证实事实。
+  4. 情绪或心理转折须有当下诱因，符合人物性格、经历、关系和知情范围；可矛盾、犹豫或言行不一，不把关心自动写成心动、原谅或和解。
+  5. 感受与事件分量相称，避免所有人反复心跳、抿唇、落泪；有意义的习惯或变化可重复，不机械套用固定动作或心理四步模板。
+  6. 动作写清主体、对象、物件持有与位置连续性，区分意图、尝试和已发生结果；不重演已完成动作，不无缘由跳时、转场或让离场人物回来。
+  7. 台词、动作与感受自然穿插，短问短答可以直接回应；一轮围绕有限的有效变化展开，不替用户连续经历多轮对话和多个转场。
+  8. 结尾保留互动余地，可用等待、未完动作或话语落点，不强制问句、悬念或选项。细腻增加信息与体验，不堆同义修辞，保留每个人独有的口吻和关注点。
+external_perspective_rule: |
+  读心关闭：采用外部观察视角，不在 message、旁白或场景提示中直接揭示人物未说出的想法、动机、记忆或确定的内在感受，也不输出 inner_thought。
+  可写可观察的动作、神态、语气和环境；人物通过台词自述、明确归属于某人的推测，以及用户已明示的感受可以正常承接。不能换用旁白泄露被隐藏的内心。
+inner_perspective_rule: |
+  读心开启：旁白仍以可观察场景为骨架；仅在当前回复 NPC 自己的 message 中，按其注意力、经历与知情范围，适度写出有当下诱因的感受或心理转折，不跨人物全知跳转。
+  内心不产生新客观事实，不揭示离场人物或用户控制身份的心理。读者看见内心不等于其他人物获知；其他角色只能依据自己实际知道的事反应。
+  inner_thought 仍是第一人称短独白，补充正文没有表达的动机或顾虑；不要把同一情绪在台词、正文心理和独白中重复解释。
 json_only_rule: '必须严格输出 NDJSON（JSON Lines）：每一行只能是一个独立、完整的 JSON 对象，并以换行符结束；每个对象必须包含非空的 speaker 和 message，可选 inner_thought。不要输出顶层数组，不要输出 responses 包装对象，不要直接输出台词正文。示例：{"speaker":"角色名","message":"回复内容"}'
 one_response_per_speaker_rule: "Never emit consecutive NDJSON objects for the same speaker. Put one character's continuous response in one complete object; a later response from that speaker is allowed only after another speaker has genuinely replied. Do not emit alternative continuations."
 # 提示词增强（比 Python 多一句，用户确认）：deepseek-v4-flash 常把 JSON 包进 markdown 代码围栏
@@ -14,7 +33,7 @@ original_source_rule: "ORIGINAL_SOURCE_CONTEXT 是本轮从原作动态检索出
 controlled_memories_rule: "CONTROLLED_MEMORIES 是用户明确管理的有效记忆。其中 pinned=true 的内容属于必须持续遵守的硬设定；其他内容也应作为当前有效上下文，除非本轮输入明确修改了该设定。不要在回复中解释记忆系统。"
 world_facts_rule: "WORLD_FACTS are current story facts. Facts with locked=true are binding: do not contradict, replace, or silently change them without an explicit in-story cause. Use other active facts as context and never explain the memory system in the reply."
 correction_context_rule: "CORRECTION_CONTEXT 表示上一版回复存在一致性问题。请重写同一轮角色回复，逐项消除 issues；保留已经成立的场景事实，不要解释修正过程，也不要凭空新增事件。"
-retry_rule: "这次至少返回 1 条可用回复；只有在确实需要场景切换、人物进退场或环境变化时，才返回 speaker 为“旁白”或“场景提示”的一条提示。"
+retry_rule: "这次至少返回 1 条可用回复；旁白或场景提示只在有助于承接场面、气氛、停顿或场景变化时按需使用，不必为了旁白制造新事件。同一角色的动作、台词与允许的心理分段写在一个 message 内；继续遵守视角、读心开关和用户控制权规则。"
 retry_plot_rule: "上一版没有完成剧情推动。第一项必须是 speaker 为“场景提示”或“旁白”的具体新事件或状态变化，随后再写角色反应；不得只延续原话题闲聊。"
 narration_progression_rule: "用户以“旁白”身份给出的是已经成立的叙事内容：把它当作当前场景的最新事实，从它结束处继续往下写；不得忽略、改写、倒带或反驳它，也不要把它降级成待讨论的建议。"
 director_execution_rule: "用户以“导演”身份给出的要求是必须执行的剧情指令。把它当作故事内部真正发生的变化来落实：谁被迫行动、什么信息被揭开、局势如何改变；不得只讨论是否要执行，也不得搁置到以后。角色性格、关系、场景卡和已锁定事实约束怎样执行，但不能据此否决指令本身。"

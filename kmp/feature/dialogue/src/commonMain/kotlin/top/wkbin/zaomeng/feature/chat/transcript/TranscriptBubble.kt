@@ -363,10 +363,12 @@ internal fun TranscriptBubble(
                     name = item.speaker,
                     modifier = Modifier.size(40.dp),
                 )
-                EmotionBadge(
-                    innerThought = item.innerThought,
-                    modifier = Modifier.align(Alignment.BottomEnd),
-                )
+                if (includeInnerThoughts) {
+                    EmotionBadge(
+                        innerThought = item.innerThought,
+                        modifier = Modifier.align(Alignment.BottomEnd),
+                    )
+                }
             }
             Spacer(Modifier.width(8.dp))
         }

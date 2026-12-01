@@ -122,8 +122,8 @@ class DialogueService(
             pacing: String,
         ): List<LlmClient.ChatMessage> {
             val instruction = when (normalizePacing(pacing)) {
-                "brief" -> "本轮保持简短回复，每位发言者一到两句话。"
-                "detailed" -> "本轮进行细腻描写，适当展开动作、感受与环境细节。"
+                "brief" -> "本轮保持简短回复，每位发言者一到两句话，只保留当前最必要的台词或细节，不强制补齐动作和心理。简短不改变视角、读心与用户控制权规则。"
+                "detailed" -> "本轮进行细腻描写，按事件分量展开有作用的动作次序、感官注意、停顿和允许的心理转折；同一角色可在一个 message 内自然分段。细腻不等于每句配动作、增加转场或替用户作答，仍遵守读心开关、人物知情与用户控制权规则。"
                 else -> return messages
             }
             val pacingMessage = LlmClient.ChatMessage(role = "system", content = instruction)

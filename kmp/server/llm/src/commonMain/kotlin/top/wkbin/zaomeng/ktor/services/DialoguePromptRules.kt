@@ -92,9 +92,10 @@ object DialoguePromptRules {
                 "do not force every character to obey. Use scene narration only when a physical action truly needs to happen."
         }
         if (isSceneMessageKind(messageKind)) {
-            val base = "The cue is scene-driving. Let the cast react with concrete action/emotion changes; " +
-                "use 场景提示 or 旁白 only for true scene beats such as entrances, exits, environment changes, or transitions; " +
-                "for small gestures like raising eyes, lowering the head, smiling, pausing, or turning around, fold them into the character's spoken line with short parenthetical action instead of a separate narration line."
+            val base = "Continue from the scene cue with grounded character reactions. " +
+                "Keep each character's continuous speech and description in one message, with natural paragraphs when needed. " +
+                "Use 场景提示 or 旁白 when shared atmosphere, silence, spatial continuity, or a scene change benefits from it; " +
+                "do not manufacture an interruption merely to add narration. A director beat still requires its concrete story change."
             val controlled = controlledCharacter.trim()
             if (mode == "act" && controlled.isNotEmpty()) {
                 return "$base When the user controls $controlled, other participants must also speak; " +
@@ -102,16 +103,30 @@ object DialoguePromptRules {
             }
             return base
         }
+        val description = "Weave speech with relevant actions and feelings, respecting the supplied perspective and mind-reading rules. " +
+            "Small gestures may be brief parentheses or prose; important interactions may unfold in natural paragraphs inside one message. " +
+            "Not every line needs a gesture or an inner thought."
         if (mode == "observe") {
-            return "Prefer 2-4 short in-character replies when the scene is busy, and fewer when it is quiet. " +
-                "Small visible actions should stay inside the character line as short parenthetical beats, for example （她低头笑了笑）..., rather than becoming standalone narration."
+            return "Let the involved NPCs interact naturally, with fewer voices in a quiet scene; not everyone must react each turn. $description"
         }
         if (mode == "act") {
-            return "Reply as the other characters addressing the controlled role directly. " +
-                "If a character动作 is obvious but small, embed it in parentheses inside that character's line instead of emitting a separate narration line."
+            return "Reply as the other characters addressing the controlled role directly; never supply the user's response. $description"
         }
-        return "Reply as the cast addressing the self-insert user naturally inside the scene. " +
-            "Keep obvious small actions inside the speaking character's line with short parentheses, not as separate narration."
+        return "Reply as the cast addressing the self-insert user naturally, leaving the user's response open. $description"
+    }
+
+    /** User-side identities remain protected even inside another speaker's prose or narration. */
+    fun userAgencyRule(mode: String, input: Map<String, Any?>): String {
+        val protected = buildList {
+            addAll((input["forbidden_responders"] as? List<*>)?.mapNotNull { it?.toString() }.orEmpty())
+            if (mode == "act") add(input["controlled_character"]?.toString().orEmpty())
+            if (mode in setOf("act", "insert")) add(input["speaker"]?.toString().orEmpty())
+        }.map(String::trim).filter(String::isNotEmpty).distinct()
+        val identities = protected.joinToString("、").ifBlank { "用户控制的身份" }
+        return "用户控制权：$identities 属于用户一侧；禁止发言名单同时约束所有 message、旁白和 inner_thought，不能借其他角色之口代写。" +
+            "仅承接用户明确写出的台词、动作、感觉和决定，不补写其新台词、主动动作、生理或情绪反应、判断、同意、拒绝、喜欢、原谅或重大选择。" +
+            "NPC 可以发问、递物、靠近或尝试互动，但意图和尝试不等于用户已经接住、配合或接受；停在用户可回应的位置。" +
+            "用户已明确叙述或导演指定的结果正常落实，仅该明确范围获准，不据此代写后续反应。旁观模式可写有权回复的 NPC 互动，仍不得凭空创造用户一侧的回应。"
     }
 
     fun sceneRule(sceneCard: Map<String, Any?>): String {

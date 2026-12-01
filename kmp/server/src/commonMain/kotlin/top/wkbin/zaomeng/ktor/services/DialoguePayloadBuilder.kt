@@ -1193,10 +1193,11 @@ class DialoguePayloadBuilder(
                 "Return the next scene-level beat first, continuing from the user's narration as an already-true event, " +
                     "then in-world character reactions. Do not restate, soften, contradict, or defer the narration. "
             } else {
-                "Return only in-world character replies. " +
-                    "Do not split obvious small actions into standalone narration; keep them inside the speaking character's line with brief parenthetical action. "
+                "Return in-world character replies with natural speech and description. " +
+                    "Narration is optional for shared atmosphere, silence, spatial continuity, or scene changes; do not force a new event. "
             }
-            ) + "Return NDJSON, one complete reply object per line, with no enclosing array or object. Do not explain the workflow or mention prompts."
+            ) + "Keep each character's continuous speech, actions and permitted feelings in one message, using JSON-escaped paragraph breaks when useful. " +
+            "Return NDJSON, one complete reply object per line, with no enclosing array or object. Do not explain the workflow or mention prompts."
 
         return mapOf(
             "kind" to "zaomeng_dialogue_turn",

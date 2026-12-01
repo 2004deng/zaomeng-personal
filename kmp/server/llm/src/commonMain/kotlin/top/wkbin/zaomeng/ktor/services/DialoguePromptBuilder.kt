@@ -488,6 +488,16 @@ class DialoguePromptBuilder(
             1200,
         )
         val history = ((payload["history"] as? List<*>) ?: emptyList<Any?>()).takeLast(6)
+        val historyForPrompt = if (includeInnerThoughts) {
+            history
+        } else {
+            history.mapNotNull { entry ->
+                (entry as? Map<*, *>)?.let { map ->
+                    map.entries.filter { (key, _) -> key?.toString() != "inner_thought" }
+                        .associate { (key, value) -> key.toString() to value }
+                }
+            }
+        }
         val memoryContext = compactMemoryContext(
             (payload["memory_context"] as? Map<*, *>)?.mapKeys { it.key.toString() } ?: emptyMap(),
             omitPositionedLore = positionedLore.isNotEmpty(),
@@ -567,6 +577,11 @@ class DialoguePromptBuilder(
         stableSystemParts.add(hostAction["output_rule"]?.toString()?.trim().orEmpty())
         stableSystemParts.add(instructions["plugin_enhancer_rule"]?.toString()?.trim().orEmpty())
         stableSystemParts.add(promptLoader.getTurnSystemRule("small_action_rule"))
+        stableSystemParts.add(promptLoader.getTurnSystemRule("description_rule"))
+        stableSystemParts.add(promptLoader.getTurnSystemRule(
+            if (includeInnerThoughts) "inner_perspective_rule" else "external_perspective_rule",
+        ))
+        stableSystemParts.add(DialoguePromptRules.userAgencyRule(sessionMode, inputBlock))
         stableSystemParts.add(promptLoader.getTurnSystemRule("json_only_rule"))
         stableSystemParts.add(promptLoader.getTurnSystemRule("one_response_per_speaker_rule"))
         // 提示词增强（比 Python 多一句，用户确认）：见 prompts/dialogue/turn_system.yaml 的 no_code_fence_rule
@@ -688,7 +703,7 @@ class DialoguePromptBuilder(
             "responder_hints" to responderHints,
             "speaker_activity" to speakerActivity,
             "history_evidence" to (payload["history_evidence"] as? List<*> ?: emptyList<Any?>()),
-            "history" to history,
+            "history" to historyForPrompt,
             "relation_excerpt" to relationExcerpt,
             "expected_output" to expectedOutput,
             "retry_on_empty" to retryOnEmpty,
@@ -711,7 +726,7 @@ class DialoguePromptBuilder(
                     val content = if (card == null && speaker.isNotBlank()) "$speaker：$text" else text
                     dialogueHistory.add(LlmClient.ChatMessage(role = role, content = content))
                     val thought = trimText(entry["inner_thought"], 400)
-                    if (card == null && thought.isNotBlank()) {
+                    if (card == null && includeInnerThoughts && thought.isNotBlank()) {
                         sceneHistory.add(mapOf("speaker" to speaker, "inner_thought" to thought))
                     }
                 }
@@ -729,6 +744,12 @@ class DialoguePromptBuilder(
                         hostAction["output_rule"]?.toString().orEmpty(),
                         promptLoader.getTurnSystemRule("json_only_rule"),
                         promptLoader.getTurnSystemRule("no_code_fence_rule"),
+                        promptLoader.getTurnSystemRule("small_action_rule"),
+                        promptLoader.getTurnSystemRule("one_response_per_speaker_rule"),
+                        promptLoader.getTurnSystemRule(
+                            if (includeInnerThoughts) "inner_perspective_rule" else "external_perspective_rule",
+                        ),
+                        DialoguePromptRules.userAgencyRule(sessionMode, inputBlock),
                     ).filter(String::isNotBlank).joinToString("\n")
                     add(LlmClient.ChatMessage(role = "system", content = "$postHistory\n$contract"))
                 }
@@ -853,7 +874,21 @@ class DialoguePromptBuilder(
         val personaContexts = payload["persona_contexts"] as? List<*> ?: emptyList<Any?>()
         val userPersona = (payload["user_persona"] as? Map<*, *>)?.mapKeys { it.key.toString() } ?: emptyMap()
         val relationExcerpt = ((payload["relation_context"] as? Map<*, *>)?.mapKeys { it.key.toString() }?.get("relations_excerpt"))?.toString()?.trim().orEmpty()
-        val history = payload["history"] as? List<*> ?: emptyList<Any?>()
+        val includeInnerThoughts = payload["include_inner_thoughts"] == true ||
+            payload["include_inner_thoughts"]?.toString() == "true"
+        // 读心关闭时，续写建议也不向模型提供历史隐藏内心，与主回复路径保持一致。
+        val history = (payload["history"] as? List<*> ?: emptyList<Any?>()).let { raw ->
+            if (includeInnerThoughts) {
+                raw
+            } else {
+                raw.mapNotNull { entry ->
+                    (entry as? Map<*, *>)?.let { map ->
+                        map.entries.filter { (key, _) -> key?.toString() != "inner_thought" }
+                            .associate { (key, value) -> key.toString() to value }
+                    }
+                }
+            }
+        }
         val memoryContext = (payload["memory_context"] as? Map<*, *>)?.mapKeys { it.key.toString() } ?: emptyMap()
         val sceneProgress = ((payload["scene_progress"] as? Map<*, *>)?.mapKeys { it.key.toString() })
             ?: (memoryContext["scene_progress"] as? Map<*, *>)?.mapKeys { it.key.toString() }

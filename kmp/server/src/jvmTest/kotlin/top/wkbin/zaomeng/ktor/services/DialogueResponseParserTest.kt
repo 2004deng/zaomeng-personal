@@ -119,6 +119,28 @@ class DialogueResponseParserTest {
     }
 
     @Test
+    fun `inner thought is capped at fifty utf16 code units`() {
+        val thought = "一".repeat(51)
+        val parsed = DialogueResponseParser.parse(
+            "{\"speaker\":\"潘金莲\",\"message\":\"公子请讲。\",\"inner_thought\":\"$thought\"}",
+            allowedSpeakers = listOf("潘金莲"),
+        )
+
+        assertEquals(50, parsed.single().innerThought?.length)
+    }
+
+    @Test
+    fun `inner thought emoji uses the same utf16 cap`() {
+        val thought = "😀".repeat(30)
+        val parsed = DialogueResponseParser.parse(
+            "{\"speaker\":\"潘金莲\",\"message\":\"公子请讲。\",\"inner_thought\":\"$thought\"}",
+            allowedSpeakers = listOf("潘金莲"),
+        )
+
+        assertEquals(50, parsed.single().innerThought?.length)
+    }
+
+    @Test
     fun `literal newlines inside message are tolerated`() {
         val content = "{\"speaker\":\"潘金莲\",\"message\":\"第一段。\n第二段。\"}"
         val parsed = DialogueResponseParser.parse(

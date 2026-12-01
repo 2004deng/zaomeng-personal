@@ -128,6 +128,12 @@ flowchart LR
 
 维护时按相同相对路径同步源文件与两处内置副本。Android 的 `AndroidPromptSource` 优先读取 assets；修改源目录后需同步资源并重新打包才能在默认 APK 运行环境中生效。详细加载方式与验证命令见[提示词维护说明](../prompts/README.md)。
 
+## 对话描写与读心视角
+
+对话描写规则集中在 `turn_system.yaml` 的 `small_action_rule`、`description_rule`、`external_perspective_rule`、`inner_perspective_rule` 与 `inner_thought_rule.yaml`，由 `DialoguePromptBuilder` 按读心开关装配：关闭时注入外部观察规则，开启时注入有限视角规则并附 `inner_thought` 字段约定；`DialoguePromptRules.userAgencyRule` 把禁止发言名单扩展为“不得代写用户一侧的台词、动作、感受与决定”，NPC 的意图与尝试不等于用户已接受。`responseStyleRule` 与 `DialoguePayloadBuilder` 的输出契约要求同一角色的连续台词、动作与允许的心理写在一个 `message` 内，用 JSON 转义的换行自然分段——连续同名 NDJSON 对象会被解析器去重，因此拆分描写不能靠新增同名对象。
+
+读心关闭具有隐私语义，不只是隐藏展示：历史上下文中的 `inner_thought` 在注入模型前会被剥离（主回复与续写建议两条路径），头像情绪徽标也不再读取隐藏内心。读心开启时 `inner_thought` 仍为第一人称短独白，最终解析与流式投影统一按 50 个 UTF-16 code units 截断，避免生成过程中短暂显示超长内容。正文心理不产生新客观事实，读者可见的内心不会自动成为其他角色的知情内容；人物知识边界继续由 `knowledge_boundary_rule` 与既有投影约束。
+
 ## 用户事实纠正
 
 聊天消息的“纠正事实”把来源引用、正确事实、作用范围与所选替代条目记录在书卷的 `fact_corrections.json`。它是 Room 文档存储中的单独业务文档，经过 `StorageService` 路径锁原子更新；没有新增领域表或数据库版本迁移。旧存档没有该文件时行为保持兼容。

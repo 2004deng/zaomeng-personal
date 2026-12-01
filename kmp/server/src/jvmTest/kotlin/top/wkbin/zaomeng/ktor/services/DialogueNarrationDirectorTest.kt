@@ -9,6 +9,7 @@ import okio.Path.Companion.toPath
 import top.wkbin.zaomeng.platform.JvmPromptSource
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -39,7 +40,37 @@ class DialogueNarrationDirectorTest {
         assertFalse(prompt.contains("已经成立的叙事内容"))
     }
 
-    private suspend fun render(kind: String, message: String): Pair<Map<String, Any?>, String> {
+    @Test
+    fun `description rules keep perspective and user agency explicit`() = runBlocking {
+        val (_, externalPrompt) = render("dialogue", "我没有回答。")
+        assertTrue(externalPrompt.contains("读心关闭"))
+        assertTrue(externalPrompt.contains("不能换用旁白泄露被隐藏的内心"))
+        assertTrue(externalPrompt.contains("用户控制权"))
+        assertTrue(externalPrompt.contains("意图和尝试不等于用户已经接住"))
+        assertTrue(externalPrompt.contains("交互或关键动作"))
+        assertFalse(externalPrompt.contains("她其实在等。"))
+
+        val (_, innerPrompt) = render("dialogue", "我没有回答。", includeInnerThoughts = true)
+        assertTrue(innerPrompt.contains("读心开启"))
+        assertTrue(innerPrompt.contains("不跨人物全知跳转"))
+        assertTrue(innerPrompt.contains("她其实在等。"))
+        assertFalse(innerPrompt.contains("读心关闭：采用外部观察视角"))
+    }
+
+    @Test
+    fun `inner thought output contract stays enabled only for selected NPC mode`() = runBlocking {
+        val (payload, prompt) = render("dialogue", "她递来一盏茶。", includeInnerThoughts = true)
+        assertEquals(true, payload["include_inner_thoughts"])
+        val action = payload["host_action"] as Map<*, *>
+        assertTrue(action["expected_output"].toString().contains("inner_thought"))
+        assertTrue(prompt.contains("读心开启"))
+    }
+
+    private suspend fun render(
+        kind: String,
+        message: String,
+        includeInnerThoughts: Boolean = false,
+    ): Pair<Map<String, Any?>, String> {
         val directory = createTempDirectory("narration-director")
         try {
             val storage = StorageService(directory.toString().toPath())
@@ -59,6 +90,7 @@ class DialogueNarrationDirectorTest {
                     add(buildJsonObject {
                         put("speaker", "林晚")
                         put("message", "她正在灯下翻信。")
+                        put("inner_thought", "她其实在等。")
                         put("role", "character")
                     })
                 })
@@ -69,6 +101,7 @@ class DialogueNarrationDirectorTest {
                 turnId = "turn-$kind",
                 message = message,
                 messageKind = kind,
+                includeInnerThoughts = includeInnerThoughts,
             )
             val prompt = DialoguePromptBuilder(PromptLoader(JvmPromptSource()))
                 .buildDialogueLlmMessages(payload)

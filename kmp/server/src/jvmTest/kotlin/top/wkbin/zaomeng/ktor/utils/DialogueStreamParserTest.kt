@@ -42,6 +42,32 @@ class DialogueStreamParserTest {
     }
 
     @Test
+    fun capsInnerThoughtAtFiftyUtf16CodeUnitsDuringStreaming() {
+        val parser = DialogueStreamParser(chunkSize = 24)
+        val thought = "一".repeat(51)
+
+        val events = parser.feed(
+            "{\"speaker\":\"林夕\",\"message\":\"好\",\"inner_thought\":\"$thought\"}",
+        )
+
+        val thoughtEvents = events.filter { it.field == "inner_thought" }
+        assertEquals(50, thoughtEvents.joinToString("") { it.text }.length)
+    }
+
+    @Test
+    fun capsEmojiThoughtUsingUtf16LengthLikeFinalParser() {
+        val parser = DialogueStreamParser(chunkSize = 24)
+        val thought = "😀".repeat(30)
+
+        val events = parser.feed(
+            "{\"speaker\":\"林夕\",\"message\":\"好\",\"inner_thought\":\"$thought\"}",
+        )
+
+        val thoughtText = events.filter { it.field == "inner_thought" }.joinToString("") { it.text }
+        assertEquals(50, thoughtText.length)
+    }
+
+    @Test
     fun ignoresConsecutiveObjectsFromTheSameSpeaker() {
         val parser = DialogueStreamParser(chunkSize = 24)
 

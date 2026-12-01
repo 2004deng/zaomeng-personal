@@ -30,8 +30,8 @@ android {
         //noinspection OldTargetApi
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         // 个人自用版：每次出包递增 versionCode 才能覆盖安装。
-        versionCode = 50
-        versionName = "2.1.9-personal"
+        versionCode = 51
+        versionName = "2.1.10-personal"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
