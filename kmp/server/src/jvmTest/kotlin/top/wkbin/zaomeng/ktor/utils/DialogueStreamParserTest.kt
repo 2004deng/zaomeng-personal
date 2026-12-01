@@ -1,7 +1,9 @@
 package top.wkbin.zaomeng.ktor.utils
 
+import top.wkbin.zaomeng.ktor.services.DialogueResponseParser
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class DialogueStreamParserTest {
@@ -65,6 +67,35 @@ class DialogueStreamParserTest {
 
         val thoughtText = events.filter { it.field == "inner_thought" }.joinToString("") { it.text }
         assertEquals(50, thoughtText.length)
+    }
+
+    @Test
+    fun capDropsTrailingHighSurrogateDuringStreaming() {
+        val parser = DialogueStreamParser(chunkSize = 24)
+        val thought = "一" + "😀".repeat(30)
+
+        val events = parser.feed(
+            "{\"speaker\":\"林夕\",\"message\":\"好\",\"inner_thought\":\"$thought\"}",
+        )
+
+        val thoughtText = events.filter { it.field == "inner_thought" }.joinToString("") { it.text }
+        assertEquals("一" + "😀".repeat(24), thoughtText)
+        assertFalse(thoughtText.last().isHighSurrogate())
+    }
+
+    @Test
+    fun partialHighSurrogateAtCapIsNeverEmittedAlone() {
+        val parser = DialogueStreamParser(chunkSize = 24)
+        // 逐字符喂入时，部分值会在第 50 个单元恰好以高代理项结尾。
+        val line = "{\"speaker\":\"林夕\",\"message\":\"好\",\"inner_thought\":\"${"一".repeat(49)}😀尾\"}"
+
+        val events = line.map { parser.feed(it.toString()) }.flatten()
+
+        val thoughtText = events.filter { it.field == "inner_thought" }.joinToString("") { it.text }
+        val finalThought = DialogueResponseParser.parse(line, allowedSpeakers = listOf("林夕")).single().innerThought
+        assertEquals("一".repeat(49), thoughtText)
+        assertEquals(finalThought, thoughtText)
+        assertTrue(thoughtText.none { it.isSurrogate() })
     }
 
     @Test

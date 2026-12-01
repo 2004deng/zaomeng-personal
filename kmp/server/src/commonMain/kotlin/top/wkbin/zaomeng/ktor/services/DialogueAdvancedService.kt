@@ -569,6 +569,8 @@ class DialogueAdvancedService(
             .mapNotNull { it.jsonPrimitive.contentOrNull }.filter(String::isNotBlank)
         val client = requireNotNull(llm) { "LLM 客户端未配置" }
         val loader = requireNotNull(prompts) { "提示词加载器未配置" }
+        // 修正版沿用源会话的读心开关：关闭时修正上下文与修正结果都不带内心。
+        val includeInnerThoughts = DialogueService.isInnerThoughtsEnhancerActive(session)
 
         // 原始用户输入（对齐 Python：取 target turn 的 user 条目）
         val userEntry = if (targetTurnId.isNotEmpty()) {
@@ -636,7 +638,7 @@ class DialogueAdvancedService(
                     transcript.filter {
                         it["turn_id"]?.jsonPrimitive?.contentOrNull == targetTurnId &&
                             it["role"]?.jsonPrimitive?.contentOrNull != "user"
-                    }.forEach { add(it) }
+                    }.forEach { add(if (includeInnerThoughts) it else it.withoutInnerThought()) }
                 },
             )
         }
@@ -650,6 +652,7 @@ class DialogueAdvancedService(
             session = generationSession,
             turnId = turnId,
             message = originalMessage,
+            includeInnerThoughts = includeInnerThoughts,
             generationType = WorldBookGenerationType.Regenerate,
         ).toMutableMap()
         payload["correction_context"] = correctionContext.mapValues { (_, value) -> jsonValueToAny(value) }
@@ -674,11 +677,12 @@ class DialogueAdvancedService(
             "User",
             "我",
         ).filter(String::isNotBlank)
+        // 读心关闭时模型仍可能输出 inner_thought：分支 transcript、提交结果与派生任务都不保留。
         val correctedResponses = DialogueResponseParser.parse(
             content = corrected,
             allowedSpeakers = participants + listOf("旁白", "场景提示"),
             forbiddenSpeakers = forbidden,
-        )
+        ).stripInnerThoughtsUnless(includeInnerThoughts)
         if (correctedResponses.isEmpty()) throw IllegalStateException("修正结果为空")
 
         // 生成成功后再落盘分支：模型失败时不会留下空分支。原会话完全不受影响。

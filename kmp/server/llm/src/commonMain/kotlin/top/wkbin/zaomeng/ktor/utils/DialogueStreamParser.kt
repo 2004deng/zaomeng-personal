@@ -11,11 +11,6 @@ import kotlinx.serialization.Serializable
 class DialogueStreamParser(
     private val chunkSize: Int = 24
 ) {
-    companion object {
-        /** 与最终 DialogueResponseParser 一致，按 Kotlin UTF-16 code units 限制。 */
-        const val MAX_INNER_THOUGHT_LENGTH = 50
-    }
-
     private val buffer = StringBuilder()
     private val emittedLengths = mutableMapOf<String, Int>()
 
@@ -131,12 +126,12 @@ class DialogueStreamParser(
             val (message, _, _) = decodePartialJsonString(raw, messageMatch.range.last + 1)
             if (message.isEmpty()) continue
 
-            // 查找 inner_thought（可选）
+            // 查找 inner_thought（可选）；与最终解析共用截断，部分值不会以孤立高代理项结尾
             var innerThought = ""
             val innerMatch = innerThoughtPattern.find(raw, objStart)?.takeIf { it.range.first < objEnd }
             if (innerMatch != null) {
                 val (inner, _, _) = decodePartialJsonString(raw, innerMatch.range.last + 1)
-                innerThought = inner.take(MAX_INNER_THOUGHT_LENGTH)
+                innerThought = InnerThoughtLimit.truncate(inner)
             }
 
             messages.add(

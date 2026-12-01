@@ -224,7 +224,7 @@ class DialogueStreamService(
      * @param sessionId 会话 ID
      * @param message 用户输入消息
      * @param messageKind 消息类型
-     * @param includeInnerThoughts 是否包含内心想法
+     * @param includeInnerThoughts 请求是否开启读心；与会话增强器任一开启才保留 inner_thought
      * @param operationId 操作 ID（作为 turn_id，供幂等/恢复）
      * @return Flow<StreamEvent> 流式事件
      */
@@ -259,6 +259,8 @@ class DialogueStreamService(
         val turnId = operation?.receipt?.turnId ?: operationId.ifBlank { randomUuid() }
         val sessionManifestJson = dialogue.prepareSessionForGeneration(runId, sessionId, turnId, message)
         val manifestsLoadedAt = nowEpochMillis()
+        // 有效读心：请求开关或会话增强器任一开启；关闭时 inner_thought 不下发、不提交
+        val innerThoughtsEnabled = includeInnerThoughts || DialogueService.isInnerThoughtsEnhancerActive(sessionManifestJson)
         val basePayload = payloadBuilder.buildTurnPayload(
             runManifest = runManifest,
             session = sessionManifestJson,
@@ -266,7 +268,7 @@ class DialogueStreamService(
             message = message,
             messageKind = messageKind,
             speakerOverride = speakerOverride,
-            includeInnerThoughts = includeInnerThoughts || DialogueService.isInnerThoughtsEnhancerActive(sessionManifestJson),
+            includeInnerThoughts = innerThoughtsEnabled,
             countsCurrentInput = !suppressTranscriptMessage,
         )
         val payload = dialogue.enrichHistory(
@@ -348,7 +350,8 @@ class DialogueStreamService(
                             "ttft_ms=${firstAt - modelStartedAt}, prompt_chars=$promptChars",
                     )
                 }
-                filterDialogueStreamEvents(parser.feed(contentDelta), participants, forbidden).forEach { emit(it) }
+                filterDialogueStreamEvents(parser.feed(contentDelta), participants, forbidden, innerThoughtsEnabled)
+                    .forEach { emit(it) }
             }
             val firstModelCompletedAt = nowEpochMillis()
 
@@ -421,6 +424,7 @@ class DialogueStreamService(
                         retryParser.feed(contentDelta),
                         participants,
                         forbidden,
+                        innerThoughtsEnabled,
                     ).forEach { emit(it) }
                 }
                 val retryFull = retryParser.fullContent().trim()
@@ -452,7 +456,7 @@ class DialogueStreamService(
                 messageKind = messageKind,
                 inputSpeaker = inputMap["speaker"]?.toString().orEmpty(),
                 inputRole = if (speakerOverride.isNotBlank()) "character" else "user",
-                responses = responses,
+                responses = responses.stripInnerThoughtsUnless(innerThoughtsEnabled),
                 suppressTranscriptMessage = suppressTranscriptMessage,
                 existingSession = sessionManifestJson,
                 evidence = dialogue.extractOriginalEvidence(payload),
@@ -497,6 +501,7 @@ internal fun filterDialogueStreamEvents(
     events: List<StreamEvent>,
     allowedSpeakers: List<String>,
     forbiddenSpeakers: List<String>,
+    includeInnerThoughts: Boolean = true,
 ): List<StreamEvent> {
     val allowedByNormalized = allowedSpeakers
         .map(String::trim)
@@ -507,6 +512,8 @@ internal fun filterDialogueStreamEvents(
         .filter(String::isNotEmpty)
         .toSet()
     return events.mapNotNull { event ->
+        // 读心关闭时不下发内心增量
+        if (!includeInnerThoughts && event.field == INNER_THOUGHT_KEY) return@mapNotNull null
         val normalized = normalizeDialogueSpeaker(event.speaker)
         if (normalized.isEmpty() || normalized in forbidden) return@mapNotNull null
         val canonical = allowedByNormalized[normalized] ?: return@mapNotNull null

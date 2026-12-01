@@ -1396,7 +1396,11 @@ class DialoguePayloadBuilder(
         return payload
     }
 
-    fun buildLatestExchange(session: JsonObject): Map<String, Any?> {
+    /** 联想与导演共用的最近一轮；读心关闭时条目不带存量 inner_thought。 */
+    fun buildLatestExchange(
+        session: JsonObject,
+        includeInnerThoughts: Boolean = DialogueService.isInnerThoughtsEnhancerActive(session),
+    ): Map<String, Any?> {
         val transcript = (session["transcript"]?.jsonArray ?: JsonArray(emptyList()))
             .mapNotNull { it.jsonObject }
             .filter { it["message"]?.jsonPrimitive?.contentOrNull?.isNotEmpty() == true }
@@ -1414,11 +1418,11 @@ class DialoguePayloadBuilder(
         val replies: List<Map<String, Any?>>
         if (anchorIndex >= 0) {
             val exchange = transcript.drop(anchorIndex)
-            userTurn = jsonMap(exchange.firstOrNull())
-            replies = exchange.drop(1).map { jsonMap(it) }
+            userTurn = visibleEntry(exchange.firstOrNull(), includeInnerThoughts)
+            replies = exchange.drop(1).map { visibleEntry(it, includeInnerThoughts) }
         } else {
             userTurn = emptyMap()
-            replies = transcript.takeLast(4).map { jsonMap(it) }
+            replies = transcript.takeLast(4).map { visibleEntry(it, includeInnerThoughts) }
         }
         val trimmedReplies = if (replies.size > 6) replies.takeLast(6) else replies
         val participants = stringList(jsonValueToAny(session["participants"]))
@@ -1443,10 +1447,13 @@ class DialoguePayloadBuilder(
         runManifest: JsonObject,
         session: JsonObject,
         responses: List<Map<String, Any?>>,
+        includeInnerThoughts: Boolean = DialogueService.isInnerThoughtsEnhancerActive(session),
     ): Map<String, Any?> {
         val participants = stringList(jsonValueToAny(session["participants"]))
+        // 读心关闭时，复核历史与待复核回复都不带内心
         val history = (session["transcript"]?.jsonArray ?: JsonArray(emptyList()))
-            .mapNotNull { it.jsonObject }.takeLast(8).map { jsonMap(it) }
+            .mapNotNull { it.jsonObject }.takeLast(8).map { visibleEntry(it, includeInnerThoughts) }
+        val reviewedResponses = if (includeInnerThoughts) responses else responses.map { it.withoutInnerThought() }
         val latestUserMessage = history.asReversed()
             .firstOrNull { it["role"]?.toString() == "user" }
             ?.get("message")?.toString().orEmpty()
@@ -1482,10 +1489,14 @@ class DialoguePayloadBuilder(
             ),
             "history" to history,
             "input" to emptyMap<String, Any?>(),
-            "responses" to responses,
+            "responses" to reviewedResponses,
             "deterministic_report" to emptyMap<String, Any?>(),
         )
     }
+
+    /** transcript 条目转 Map；读心关闭时去掉 inner_thought。 */
+    private fun visibleEntry(entry: JsonObject?, includeInnerThoughts: Boolean): Map<String, Any?> =
+        jsonMap(entry).let { if (includeInnerThoughts) it else it.withoutInnerThought() }
 
     private fun JsonObject.toPayloadMap(): Map<String, Any?> = jsonMap(this)
 }

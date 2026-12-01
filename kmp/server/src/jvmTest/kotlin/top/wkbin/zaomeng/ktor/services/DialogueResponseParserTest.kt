@@ -2,6 +2,8 @@ package top.wkbin.zaomeng.ktor.services
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 /** Consecutive alternatives from the same speaker must not become one oversized response. */
@@ -138,6 +140,20 @@ class DialogueResponseParserTest {
         )
 
         assertEquals(50, parsed.single().innerThought?.length)
+    }
+
+    @Test
+    fun `inner thought cap never splits a surrogate pair`() {
+        val thought = "一" + "😀".repeat(30)
+        val parsed = DialogueResponseParser.parse(
+            "{\"speaker\":\"潘金莲\",\"message\":\"公子请讲。\",\"inner_thought\":\"$thought\"}",
+            allowedSpeakers = listOf("潘金莲"),
+        )
+
+        val innerThought = assertNotNull(parsed.single().innerThought)
+        assertEquals("一" + "😀".repeat(24), innerThought)
+        assertEquals(49, innerThought.length)
+        assertFalse(innerThought.last().isHighSurrogate())
     }
 
     @Test

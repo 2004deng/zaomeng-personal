@@ -130,9 +130,13 @@ flowchart LR
 
 ## 对话描写与读心视角
 
-对话描写规则集中在 `turn_system.yaml` 的 `small_action_rule`、`description_rule`、`external_perspective_rule`、`inner_perspective_rule` 与 `inner_thought_rule.yaml`，由 `DialoguePromptBuilder` 按读心开关装配：关闭时注入外部观察规则，开启时注入有限视角规则并附 `inner_thought` 字段约定；`DialoguePromptRules.userAgencyRule` 把禁止发言名单扩展为“不得代写用户一侧的台词、动作、感受与决定”，NPC 的意图与尝试不等于用户已接受。`responseStyleRule` 与 `DialoguePayloadBuilder` 的输出契约要求同一角色的连续台词、动作与允许的心理写在一个 `message` 内，用 JSON 转义的换行自然分段——连续同名 NDJSON 对象会被解析器去重，因此拆分描写不能靠新增同名对象。
+对话描写规则集中在 `turn_system.yaml` 的 `small_action_rule`、`description_rule`、`external_perspective_rule`、`inner_perspective_rule` 与 `inner_thought_rule.yaml`，由 `DialoguePromptBuilder` 按读心开关装配：关闭时注入外部观察规则，开启时注入有限视角规则并附 `inner_thought` 字段约定；`DialoguePromptRules.userAgencyRule` 把禁止发言名单扩展为“不得代写用户一侧的台词、动作、感受与决定”，NPC 的意图与尝试不等于用户已接受。`responseStyleRule` 与 `DialoguePayloadBuilder` 的输出契约要求同一角色的连续台词、动作与允许的心理写在一个 `message` 内，用 JSON 转义的换行自然分段——连续同名 NDJSON 对象会被解析器去重，因此拆分描写不能靠新增同名对象。气泡渲染根据引号（含中文引号、直角引号和英文双引号）、`*…*` 与括号区分台词和叙述；整段没有这些标记时，自然叙述与台词不会自动区分，所以 `small_action_rule` 要求叙述与台词混写时台词用中文引号“”，只有台词时可不加。“旁白”输入下，`responseStyleRule` 与 `response_count_rule`、`output_rule` 一致，要求先从用户旁白结束处接一条场景级旁白，再写人物反应。
 
-读心关闭具有隐私语义，不只是隐藏展示：历史上下文中的 `inner_thought` 在注入模型前会被剥离（主回复与续写建议两条路径），头像情绪徽标也不再读取隐藏内心。读心开启时 `inner_thought` 仍为第一人称短独白，最终解析与流式投影统一按 50 个 UTF-16 code units 截断，避免生成过程中短暂显示超长内容。正文心理不产生新客观事实，读者可见的内心不会自动成为其他角色的知情内容；人物知识边界继续由 `knowledge_boundary_rule` 与既有投影约束。
+读心关闭具有隐私语义，不只是隐藏展示。是否开启以会话的 inner-thoughts 增强器状态为准（`DialogueService.isInnerThoughtsEnhancerActive`），主回复另接受请求中的 `include_inner_thoughts`。关闭时，主回复（流式与非流式）在提交前丢弃模型仍输出的 `inner_thought`，流式也不发送该字段的增量；主回复、重新生成/修正版、剧情导演与联想的 `latest_exchange`、深度复核的历史以及会话摘要的生成输入都不含历史 `inner_thought`；头像情绪徽标不读取隐藏内心。重新生成与修正版（`DialogueAdvancedService.correctLatest`）按同一会话状态生成：开启时注入有限视角规则与 `inner_thought` 输出约定，关闭时修正上下文的 `original_responses` 与新写入的修正回复都不含内心；新分支复制的旧历史仍保留原有 `inner_thought`。续写建议代写的是用户一侧的下一句，无论开关都剥离历史条目的 `inner_thought`。小说改写按设计保留内心。剥离用的公共函数在 `InnerThoughtVisibility.kt`。
+
+读心开启时 `inner_thought` 仍为第一人称短独白。`InnerThoughtLimit.truncate` 是唯一的 50 个 UTF-16 code units 上限，流式投影与最终解析共用：取前 50 个单元后，若末尾为高代理项就再少取一个，因此截断结果不会以孤立高代理项结尾；截断不按字素簇切分，组合表情仍可能被截开。最终解析先 `trim()` 再截断，流式投影不 `trim()`，有首尾空白时两者的文本仍可能不同。流式增量另由 `DialogueStreamParser.processField` 默认按 24 个 UTF-16 code units 切成多个事件（既有行为，`message` 同样如此），跨切分点的代理对可能落进相邻两个事件，生成中可能短暂显示替换字符；完成后客户端清空临时流式内容，改用提交结果。正文心理不产生新客观事实，读者可见的内心不会自动成为其他角色的知情内容；人物知识边界继续由 `knowledge_boundary_rule` 与既有投影约束。
+
+剩余限制：会话摘要按卷的 seq 范围与 `sourceHash` 复用，开启读心期间已生成的摘要卷在关闭后不会重算，仍可能间接带有当时的内心信息；关闭前已存入 transcript 的内心字段继续保存在历史中，只是不再展示，生成上下文按上述路径剥离字段。续写建议只剥离历史条目的内心，`memory_context` 中的会话摘要仍会传给模型；读心开启时生成摘要的输入含内心，摘要可能将这些信息间接带入续写建议。描写、视角、用户控制权、台词引号与“旁白先接场景旁白”都是提示词约束，模型仍可能违反。
 
 ## 用户事实纠正
 

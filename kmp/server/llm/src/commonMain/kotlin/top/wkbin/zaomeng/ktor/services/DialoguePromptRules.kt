@@ -92,10 +92,18 @@ object DialoguePromptRules {
                 "do not force every character to obey. Use scene narration only when a physical action truly needs to happen."
         }
         if (isSceneMessageKind(messageKind)) {
+            // 旁白输入与 response_count_rule / output_rule 一致：开头必须先接一条场景级旁白。
+            val narrationRule = if (messageKind.trim() == "narration") {
+                "First continue from where the user's narration ends with one scene-level 场景提示 or 旁白 beat, then write the reactions. " +
+                    "Beyond that opening beat, add 场景提示 or 旁白 only when shared atmosphere, silence, spatial continuity, or a scene change benefits from it; " +
+                    "do not manufacture an interruption merely to add narration."
+            } else {
+                "Use 场景提示 or 旁白 when shared atmosphere, silence, spatial continuity, or a scene change benefits from it; " +
+                    "do not manufacture an interruption merely to add narration. A director beat still requires its concrete story change."
+            }
             val base = "Continue from the scene cue with grounded character reactions. " +
                 "Keep each character's continuous speech and description in one message, with natural paragraphs when needed. " +
-                "Use 场景提示 or 旁白 when shared atmosphere, silence, spatial continuity, or a scene change benefits from it; " +
-                "do not manufacture an interruption merely to add narration. A director beat still requires its concrete story change."
+                narrationRule
             val controlled = controlledCharacter.trim()
             if (mode == "act" && controlled.isNotEmpty()) {
                 return "$base When the user controls $controlled, other participants must also speak; " +

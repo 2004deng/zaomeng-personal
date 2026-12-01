@@ -450,6 +450,7 @@ SillyTavern 聊天迁移使用 UTF-8 JSONL，导入上限 8 MB、20,000 条文�
 - `message_kind` 允许 `dialogue`、`narration`、`plot`、`fourth_wall`。`fourth_wall` 表示作者从故事之外直接向角色下指令，角色可以回应、质疑、谈判、抵抗或拒绝。
 - `pacing` 控制本轮回复节奏：`brief` 使用约 0.5 倍输出预算并要求每人一两句话，`normal` 保持默认节奏，`detailed` 使用约 1.5 倍预算（不超过服务端上限）并展开动作与环境；未知值按 `normal` 处理。
 - `speaker_override` 默认为空；内置“帮我回”等可信流程可传入已蒸馏人物名，使本轮输入以该人物身份进入提示词和 transcript，服务端会拒绝未知人物名。
+- 有效读心：`include_inner_thoughts` 为 `true`，或会话已开启读心增强器（插件 `com.zaomeng.inner-thoughts` 的增强器 `inner-thoughts`，开关接口见 [§10.4](#104-会话内插件动作)），任一成立即开启。开启时新生成的回复可带 `inner_thought`；关闭时模型即使多写了 `inner_thought`，新生成的 transcript 条目和 operation 回执结果也不保存该字段。
 - `include_model_reasoning` 仅流式服务使用；非流式路由当前不会向业务服务传递该字段。
 - `include_transcript=false` 时返回轻量会话（不含完整 transcript，但含 `transcript_count` 和 `revision`）；为 `true` 时返回带完整 transcript 的会话。
 - 相同 `operation_id` 和相同请求内容会复用已提交结果，不再次调用模型；相同 ID 对应不同请求指纹时返回 `409 OPERATION_ID_CONFLICT`。生成期间历史版本变化导致提交冲突时返回 `409 SESSION_REVISION_CONFLICT`。
@@ -473,7 +474,7 @@ data: {"index":0,"speaker":"林黛玉","role":"character","field":"message","tex
 | `status` | `phase`, `message` | `generating` 表示生成，`restoring` 表示恢复已提交结果 |
 | `prompt_preview` | `turn_id`, `attempt`, `messages`, `world_book_matches` | 请求设置 `include_prompt_preview: true` 时，每次正文生成前返回提示词预览 |
 | `reset` | `message` | 丢弃此前增量并重置可见内容 |
-| `delta` | `index`, `speaker`, `role`, `field`, `text` | 某条角色响应的字段增量；`field` 常为 `message` 或 `inner_thought` |
+| `delta` | `index`, `speaker`, `role`, `field`, `text` | 某条角色响应的字段增量；`field` 常为 `message` 或 `inner_thought`，读心关闭时不发送 `inner_thought`（见下） |
 | `complete` | `session`, `operation_id`, `turn_id`, `replayed`, `base_revision`, `committed_revision`, `transcript_count`, 可选 `appended_transcript` | 生成及持久化完成，或重放已提交回执 |
 | `error` | `code`, `operation_id`, `message`, `retryable` | 流中失败；HTTP 状态通常已是 `200`，应按事件处理 |
 
@@ -485,6 +486,8 @@ data: {"index":0,"speaker":"林黛玉","role":"character","field":"message","tex
 - `include_transcript=false`：`session` 为轻量对象，`appended_transcript` 包含 `operation_id` 对应一轮的完整条目集合。
 - `replayed=true` 表示本次没有重新生成，而是返回已提交 operation 的结果。
 - `base_revision` 是生成前历史版本，`committed_revision` 是本 operation 提交后的版本。客户端快速合并前应校验本地基线；不一致时重新读取当前 header 和 tail。
+
+读心按 [§4.3](#43-非流式回复) 的有效读心判定。关闭时，首次生成和格式重试都不发送 `field=inner_thought` 的 `delta`，新生成的 `appended_transcript` 和 operation 回执结果也不含模型多写的 `inner_thought`。重放（`replayed=true`）、COMMITTING 恢复和 [§4.5](#45-operation-状态查询) 查询沿用回执中保存的结果，不按当前读心开关重新过滤；修复前保存的旧回执仍可能带出 `inner_thought`。
 
 流式和普通对话会在本轮第一条回复的 transcript 项记录可选的 `world_book_matches`。每项含 `title`、`excerpt`、`status`（`injected`）、`keywords`（常驻或指令触发的条目为空）、`source`（`character_book` 或 `world_book`），可另带 `trigger_probability`、`recursion_depth`、`position`、`insertion_order` 和 `forced_activation`。管理条目也会返回已识别的 `position`。这里只列出实际进入该轮上下文的世界书条目。
 
@@ -524,6 +527,8 @@ Android 客户端在请求前按会话保存已尝试发送的输入、原请求
 
 正文生成只注入 `fresh` 且 `source_revision == current_revision` 的摘要；stale/missing/failed 时继续使用近期原文，不等待摘要模型。复盘可读取最后一个有效 Projection 并显示 stale/failed 状态。`rebuild` 按 latest-wins 合并连续请求，未变化的摘要卷按范围和 `sourceHash` 复用；发布前再次校验 revision 和完整 seq 范围，旧候选不能覆盖新历史。会话或书卷删除会取消并等待派生与 Projection worker，防止删除后重建 sidecar。
 
+新生成摘要时，只有会话读心增强器开启才向模型传入条目的 `inner_thought`。只切换读心开关不改变 revision 和 `sourceHash`，已生成的摘要卷不会因此重算，开启期间生成的摘要仍可能间接包含当时的内心。
+
 ### 4.7 有界历史检索
 
 正文首次生成可在近期原文之外执行可选的历史检索规划。规划请求使用单对象 JSON `{"calls":[...]}`，工具仅限 `history_search` 和 `history_read`；每次生成最多 2 次搜索、2 次按 turn 读取，所有分页读取固定在本次生成的 base revision。检索结果按 seq 去重，排除当前 turn 和已经位于近期窗口的消息，只以独立 `history_evidence` 注入消息、发言者、角色、seq 和时间，不携带旧 `inner_thought`。规划超时、普通规划失败或无检索调用时回退原正文请求，不改变正文 NDJSON/SSE 协议；正文格式重试复用同一 enriched payload，不重复检索。该能力没有单独的公开 HTTP 端点。
@@ -538,6 +543,8 @@ Android 客户端在请求前按会话保存已尝试发送的输入、原请求
 | POST | `/api/web/runs/{run_id}/dialogue/sessions/{session_id}/associations` | `{"optionCount":3}` | `200 {"options":[...]}` |
 
 这两个局部请求体沿用 `camelCase`。`optionCount` 会限制到 `2..4`，默认 `3`。建议接口当前只实现流式模式；`stream=false` 返回 `501`。
+
+续写建议始终在交给模型前去掉历史条目的 `inner_thought`，不随读心开关改变；[§5.4](#54-导演纠错关系锁与场景) 的 `suggest` 采用相同规则。
 
 建议 SSE：
 
@@ -602,7 +609,11 @@ Android 客户端在请求前按会话保存已尝试发送的输入、原请求
 
 修正最新回合（`correct-latest`）不会修改原会话：服务端在目标回合之前创建 `kind=consistency_correction` 的修正分支，沿用该回合的用户输入重新生成回复，并返回新分支会话。分支 `branch_origin` 包含 `session_id`、`turn_id`、`kind`，同时保留 `source_session_id`、`source_turn_id`、`fork_type` 兼容字段。
 
+修正沿用源会话的读心增强器状态，该端点没有 `include_inner_thoughts` 请求参数。读心关闭时，交给模型的历史条目和修正上下文中的 `original_responses` 都去掉 `inner_thought`，新生成的修正回复也不保存该字段；开启时按读心规则生成并保留模型返回的该字段。目标回合之前从源会话复制到分支的条目保持原样。
+
 深度复核（`deep-review`）只检查最新角色回合，并把语义问题合并进该回合已有的确定性报告（保留 `turn_id`、重算 `status`/`score`、标记 `coverage.semantic_review`）；同一回合重复复核只保留一条历史记录。若复核期间会话已提交新回合，返回 `400` 并提示结果过期，不会覆盖最新状态。
+
+导演选项、深度复核和联想（[§5.1](#51-建议与联想)）也只看会话读心增强器状态：关闭时，交给模型的最近一轮（`latest_exchange`）、复核历史（`history`）与待复核回复（`responses`）都去掉 `inner_thought`。
 
 切换场景卡时只需传 `sceneCardId`：服务端按 id 读取 `scene-cards/{card_id}/scene-card.json`，并把卡内 `fields` 写入会话；显式传入的 `sceneProfile` 覆盖同名卡字段。卡不存在返回 `400`。
 

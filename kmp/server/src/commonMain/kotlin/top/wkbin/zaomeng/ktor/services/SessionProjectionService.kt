@@ -193,13 +193,16 @@ class SessionProjectionService(
             ?.takeIf { it.projectionVersion == SESSION_PROJECTION_VERSION }
         val previousByRange = previous?.volumes.orEmpty().associateBy { it.startSeq to it.endSeq }
         val turns = groupTurns(snapshot.items)
+        // 读心关闭时新生成的卷不读内心；按 sourceHash 复用的旧卷不重算
+        val includeInnerThoughts = DialogueService.isInnerThoughtsEnhancerActive(snapshot.manifest)
         val volumes = turns.chunked(TURNS_PER_VOLUME).map { volumeTurns ->
             val entries = volumeTurns.flatMap(TurnSlice::entries)
             val startSeq = entries.first().seq
             val endSeq = entries.last().seq + 1
             val hash = sourceHash(entries)
             val reusable = previousByRange[startSeq to endSeq]?.takeIf { it.sourceHash == hash }
-            val generated = reusable?.let { it.summary to it.keyPoints } ?: generateVolume(volumeTurns, expectedRevision)
+            val generated = reusable?.let { it.summary to it.keyPoints }
+                ?: generateVolume(volumeTurns, expectedRevision, includeInnerThoughts)
             SummaryVolume(
                 startSeq = startSeq,
                 endSeq = endSeq,
@@ -224,7 +227,11 @@ class SessionProjectionService(
         store.publish(expectedRevision, projection)
     }
 
-    private suspend fun generateVolume(turns: List<TurnSlice>, revision: Long): Pair<String, List<String>> {
+    private suspend fun generateVolume(
+        turns: List<TurnSlice>,
+        revision: Long,
+        includeInnerThoughts: Boolean,
+    ): Pair<String, List<String>> {
         val client = llm
         val system = prompts?.loadRawPrompt("dialogue/session_projection.md")?.takeIf(String::isNotBlank)
         if (client == null || system == null) {
@@ -247,8 +254,11 @@ class SessionProjectionService(
                                 put("speaker", entry.value["speaker"]?.jsonPrimitive?.contentOrNull.orEmpty())
                                 put("role", entry.value["role"]?.jsonPrimitive?.contentOrNull.orEmpty())
                                 put("message", entry.value["message"]?.jsonPrimitive?.contentOrNull.orEmpty().take(800))
-                                entry.value["inner_thought"]?.jsonPrimitive?.contentOrNull
-                                    ?.takeIf(String::isNotBlank)?.let { put("inner_thought", it.take(240)) }
+                                // 摘要会进入主回复的 memory_context，读心关闭时不放内心
+                                if (includeInnerThoughts) {
+                                    entry.value["inner_thought"]?.jsonPrimitive?.contentOrNull
+                                        ?.takeIf(String::isNotBlank)?.let { put("inner_thought", it.take(240)) }
+                                }
                             })
                         }
                     })

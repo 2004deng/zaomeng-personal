@@ -316,6 +316,8 @@ class DialogueService(
         val sessionManifestJson = prepareSessionForGeneration(runId, sessionId, turnId, message)
         val sessionManifest = json.decodeFromJsonElement<DialogueManifest>(sessionManifestJson)
         val participants = sessionManifest.participants
+        // 有效读心：请求开关或会话增强器任一开启；关闭时模型多写的 inner_thought 不提交
+        val innerThoughtsEnabled = includeInnerThoughts || isInnerThoughtsEnhancerActive(sessionManifestJson)
 
         // 2. Load model settings
         val modelSettings = storageService.loadModelSettings()
@@ -336,7 +338,7 @@ class DialogueService(
             message = message,
             messageKind = messageKind,
             speakerOverride = speakerOverride,
-            includeInnerThoughts = includeInnerThoughts || DialogueService.isInnerThoughtsEnhancerActive(sessionManifestJson),
+            includeInnerThoughts = innerThoughtsEnabled,
             countsCurrentInput = !suppressTranscriptMessage,
         )
         val payload = enrichHistory(
@@ -411,7 +413,7 @@ class DialogueService(
                 if (attempt == 1) throw e
             }
         }
-        val finalResponses = responses
+        val finalResponses = responses?.stripInnerThoughtsUnless(innerThoughtsEnabled)
             ?: throw IllegalStateException("No dialogue responses generated")
 
         // 6. Save turn + update manifest；operation_id 来自请求体，需防路径穿越（与 prepareDialogueTurn 一致）

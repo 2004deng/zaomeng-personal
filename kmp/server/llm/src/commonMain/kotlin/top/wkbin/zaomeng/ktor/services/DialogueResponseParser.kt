@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import top.wkbin.zaomeng.ktor.models.DialogueResponse
+import top.wkbin.zaomeng.ktor.utils.InnerThoughtLimit
 
 /**
  * 对话回复解析器（迁移自 Python src/web/chat/helpers.py:parse_dialogue_responses）。
@@ -58,7 +59,7 @@ object DialogueResponseParser {
             val canonical = canonicalSpeaker(rawSpeaker, allowed, aliasMap) ?: continue
             if (normalizeSpeakerKey(canonical) in forbidden) continue
             val innerThought = element["inner_thought"]?.jsonPrimitive?.contentOrNull?.trim()
-                ?.take(50)?.ifEmpty { null }
+                ?.let(InnerThoughtLimit::truncate)?.ifEmpty { null }
             clean.add(
                 DialogueResponse(
                     speaker = canonical,

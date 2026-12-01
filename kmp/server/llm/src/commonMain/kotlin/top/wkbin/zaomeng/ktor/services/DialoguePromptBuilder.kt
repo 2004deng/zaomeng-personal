@@ -874,19 +874,12 @@ class DialoguePromptBuilder(
         val personaContexts = payload["persona_contexts"] as? List<*> ?: emptyList<Any?>()
         val userPersona = (payload["user_persona"] as? Map<*, *>)?.mapKeys { it.key.toString() } ?: emptyMap()
         val relationExcerpt = ((payload["relation_context"] as? Map<*, *>)?.mapKeys { it.key.toString() }?.get("relations_excerpt"))?.toString()?.trim().orEmpty()
-        val includeInnerThoughts = payload["include_inner_thoughts"] == true ||
-            payload["include_inner_thoughts"]?.toString() == "true"
-        // 读心关闭时，续写建议也不向模型提供历史隐藏内心，与主回复路径保持一致。
-        val history = (payload["history"] as? List<*> ?: emptyList<Any?>()).let { raw ->
-            if (includeInnerThoughts) {
-                raw
-            } else {
-                raw.mapNotNull { entry ->
-                    (entry as? Map<*, *>)?.let { map ->
-                        map.entries.filter { (key, _) -> key?.toString() != "inner_thought" }
-                            .associate { (key, value) -> key.toString() to value }
-                    }
-                }
+        // 续写建议代写的是用户一侧的下一句：用户控制的人物不知道 NPC 的内心，
+        // 因此无论读心开关如何，都不向模型提供历史 inner_thought。
+        val history = (payload["history"] as? List<*> ?: emptyList<Any?>()).mapNotNull { entry ->
+            (entry as? Map<*, *>)?.let { map ->
+                map.entries.filter { (key, _) -> key?.toString() != "inner_thought" }
+                    .associate { (key, value) -> key.toString() to value }
             }
         }
         val memoryContext = (payload["memory_context"] as? Map<*, *>)?.mapKeys { it.key.toString() } ?: emptyMap()
