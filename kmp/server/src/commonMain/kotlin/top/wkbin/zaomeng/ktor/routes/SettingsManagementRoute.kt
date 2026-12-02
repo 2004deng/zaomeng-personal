@@ -20,20 +20,20 @@ import top.wkbin.zaomeng.ktor.services.*
  */
 fun Route.settingsManagementRoutes(settingsService: SettingsManagementService) {
     post("/api/web/settings/model/profiles/{profile_id}/activate") {
-        val profileId = call.parameters["profile_id"] ?: return@post call.respondError(HttpStatusCode.BadRequest, "Missing profile_id")
+        val profileId = call.parameters["profile_id"] ?: return@post call.respondError(HttpStatusCode.BadRequest, "缺少模型档案 ID。")
         try {
             call.respond(HttpStatusCode.OK, settingsService.activateProfile(profileId))
         } catch (e: NoSuchElementException) {
-            call.respondError(HttpStatusCode.NotFound, (e.message ?: "Profile not found"))
+            call.respondError(HttpStatusCode.NotFound, (e.message ?: "模型档案不存在。"))
         }
     }
 
     delete("/api/web/settings/model/profiles/{profile_id}") {
-        val profileId = call.parameters["profile_id"] ?: return@delete call.respondError(HttpStatusCode.BadRequest, "Missing profile_id")
+        val profileId = call.parameters["profile_id"] ?: return@delete call.respondError(HttpStatusCode.BadRequest, "缺少模型档案 ID。")
         try {
             call.respond(HttpStatusCode.OK, settingsService.deleteProfile(profileId))
         } catch (e: NoSuchElementException) {
-            call.respondError(HttpStatusCode.NotFound, (e.message ?: "Profile not found"))
+            call.respondError(HttpStatusCode.NotFound, (e.message ?: "模型档案不存在。"))
         }
     }
 
@@ -43,7 +43,7 @@ fun Route.settingsManagementRoutes(settingsService: SettingsManagementService) {
             val result = settingsService.getModelSettings()
             call.respond(HttpStatusCode.OK, result)
         } catch (e: Exception) {
-            call.respondError(HttpStatusCode.InternalServerError, "Failed to get settings")
+            call.respondError(HttpStatusCode.InternalServerError, "读取模型设置失败。")
         }
     }
 
@@ -69,9 +69,9 @@ fun Route.settingsManagementRoutes(settingsService: SettingsManagementService) {
             )
             call.respond(HttpStatusCode.OK, result)
         } catch (e: IllegalArgumentException) {
-            call.respondError(HttpStatusCode.BadRequest, (e.message ?: "Invalid request"))
+            call.respondError(HttpStatusCode.BadRequest, (e.message ?: "模型设置请求无效。"))
         } catch (e: Exception) {
-            call.respondError(HttpStatusCode.InternalServerError, "Failed to save settings")
+            call.respondError(HttpStatusCode.InternalServerError, "保存模型设置失败。")
         }
     }
 
@@ -110,9 +110,9 @@ fun Route.settingsManagementRoutes(settingsService: SettingsManagementService) {
             )
             call.respond(HttpStatusCode.OK, result)
         } catch (e: IllegalArgumentException) {
-            call.respondError(HttpStatusCode.BadRequest, (e.message ?: "Invalid request"))
+            call.respondError(HttpStatusCode.BadRequest, (e.message ?: "模型设置请求无效。"))
         } catch (e: Exception) {
-            call.respondError(HttpStatusCode.InternalServerError, "Failed to test settings")
+            call.respondError(HttpStatusCode.InternalServerError, "测试模型连接失败。")
         }
     }
 
@@ -136,9 +136,9 @@ fun Route.settingsManagementRoutes(settingsService: SettingsManagementService) {
                 ),
             )
         } catch (e: IllegalArgumentException) {
-            call.respondError(HttpStatusCode.BadRequest, (e.message ?: "Invalid request"))
+            call.respondError(HttpStatusCode.BadRequest, (e.message ?: "模型设置请求无效。"))
         } catch (e: Exception) {
-            call.respondError(HttpStatusCode.InternalServerError, (e.message ?: "Capability detection failed"))
+            call.respondError(HttpStatusCode.InternalServerError, "模型能力检测失败。")
         }
     }
 }

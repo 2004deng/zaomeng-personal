@@ -88,6 +88,7 @@ class ModelProfileParametersTest {
 
         editor.detectCapabilities()
         advanceUntilIdle()
+        editor.applyCapabilityRecommendation()
 
         val after = editor.state.value
         assertEquals(before.maxTokens, after.maxTokens)
@@ -133,6 +134,45 @@ class ModelProfileParametersTest {
         assertEquals("high", repository.tested?.reasoningEffort)
         assertEquals("json_object", repository.tested?.responseFormatMode)
     }
+
+    @Test
+    fun `failed connection test is shown as an error instead of success`() = runTest(dispatcher) {
+        val repository = RecordingModelSettingsRepository().apply {
+            connectionTest = ModelConnectionTestDto(
+                ok = false,
+                provider = "openai",
+                model = "gpt-5",
+                message = "模型服务限流（429）：请稍后重试。",
+            )
+        }
+        val editor = ModelProfileEditorViewModel(repository, "test")
+        advanceUntilIdle()
+
+        editor.testConnection()
+        advanceUntilIdle()
+
+        assertFalse(editor.state.value.testing)
+        assertEquals("模型服务限流（429）：请稍后重试。", editor.state.value.error)
+        assertEquals("", editor.state.value.message)
+    }
+
+    @Test
+    fun `settings shortcut reports failed connection test as an error`() = runTest(dispatcher) {
+        val repository = RecordingModelSettingsRepository().apply {
+            connectionTest = ModelConnectionTestDto(ok = false, message = "401 Unauthorized")
+        }
+        val settings = SettingsViewModel(repository, object : DiagnosticsRepository {
+            override suspend fun exportDiagnostics(destination: Sink) = 0L
+        })
+        advanceUntilIdle()
+
+        settings.testConnection()
+        advanceUntilIdle()
+
+        assertFalse(settings.state.value.testing)
+        assertEquals("401 Unauthorized", settings.state.value.error)
+        assertEquals("", settings.state.value.message)
+    }
 }
 
 private class RecordingModelSettingsRepository : ModelSettingsRepository {
@@ -148,6 +188,7 @@ private class RecordingModelSettingsRepository : ModelSettingsRepository {
     var tested: TestModelSettingsRequest? = null
     var detected: TestModelSettingsRequest? = null
     var capabilityReport = ModelCapabilityReportDto(ok = true)
+    var connectionTest = ModelConnectionTestDto(ok = true)
     override suspend fun getModelSettings() = settings
     override suspend fun discoverModels(request: DiscoverModelsRequest) = emptyList<String>()
     override suspend fun saveModelSettings(request: SaveModelSettingsRequest): ModelSettingsDto {
@@ -156,7 +197,7 @@ private class RecordingModelSettingsRepository : ModelSettingsRepository {
     }
     override suspend fun testModelSettings(request: TestModelSettingsRequest): ModelConnectionTestDto {
         tested = request
-        return ModelConnectionTestDto(ok = true)
+        return connectionTest
     }
     override suspend fun detectModelCapabilities(request: TestModelSettingsRequest): ModelCapabilityReportDto {
         detected = request

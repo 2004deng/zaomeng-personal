@@ -79,23 +79,23 @@ class SettingsManagementService(
     ): JsonObject {
         // 验证参数
         if (provider.isBlank()) {
-            throw IllegalArgumentException("Provider cannot be blank")
+            throw IllegalArgumentException("请选择或填写模型服务商。")
         }
         if (model.isBlank()) {
-            throw IllegalArgumentException("Model cannot be blank")
+            throw IllegalArgumentException("请选择或填写模型名称。")
         }
         if (maxTokens !in 0..16000) {
-            throw IllegalArgumentException("maxTokens must be between 0 and 16000")
+            throw IllegalArgumentException("最大输出 Token 需要在 0 到 16000 之间。")
         }
         validateTemperature(temperature)
         if (profileName.length > 80) {
-            throw IllegalArgumentException("Profile name too long (max 80 chars)")
+            throw IllegalArgumentException("档案名称不能超过 80 个字符。")
         }
         if (tokenParameter !in setOf("auto", "max_tokens", "max_completion_tokens")) {
-            throw IllegalArgumentException("Unsupported token parameter")
+            throw IllegalArgumentException("不支持的输出 Token 参数。")
         }
         if (responseFormatMode !in setOf("auto", "json_object", "prompt_only")) {
-            throw IllegalArgumentException("Unsupported response format mode")
+            throw IllegalArgumentException("不支持的 JSON 输出约束模式。")
         }
         requireProviderEndpoint(provider, baseUrl)
 
@@ -164,9 +164,9 @@ class SettingsManagementService(
     fun activateProfile(profileId: String): JsonObject {
         val normalized = profileId.trim()
         val settings = storageService.readModelSettings()
-            ?: throw NoSuchElementException("Profile not found: $normalized")
+            ?: throw NoSuchElementException("模型档案不存在。")
         if (settings.profiles.none { it.profileId == normalized }) {
-            throw NoSuchElementException("Profile not found: $normalized")
+            throw NoSuchElementException("模型档案不存在。")
         }
         storageService.writeModelSettings(settings.copy(activeProfileId = normalized))
         return getModelSettings()
@@ -175,9 +175,9 @@ class SettingsManagementService(
     fun deleteProfile(profileId: String): JsonObject {
         val normalized = profileId.trim()
         val settings = storageService.readModelSettings()
-            ?: throw NoSuchElementException("Profile not found: $normalized")
+            ?: throw NoSuchElementException("模型档案不存在。")
         val remaining = settings.profiles.filterNot { it.profileId == normalized }
-        if (remaining.size == settings.profiles.size) throw NoSuchElementException("Profile not found: $normalized")
+        if (remaining.size == settings.profiles.size) throw NoSuchElementException("模型档案不存在。")
         val nextActive = when {
             settings.activeProfileId != normalized -> settings.activeProfileId
             else -> remaining.firstOrNull()?.profileId
@@ -207,15 +207,15 @@ class SettingsManagementService(
     ): JsonObject {
         // 验证参数
         if (provider.isBlank() || model.isBlank()) {
-            throw IllegalArgumentException("Provider and model cannot be blank")
+            throw IllegalArgumentException("请选择模型服务商并填写模型名称。")
         }
-        if (maxTokens !in 0..16000) throw IllegalArgumentException("maxTokens must be between 0 and 16000")
+        if (maxTokens !in 0..16000) throw IllegalArgumentException("最大输出 Token 需要在 0 到 16000 之间。")
         validateTemperature(temperature)
         if (tokenParameter !in setOf("auto", "max_tokens", "max_completion_tokens")) {
-            throw IllegalArgumentException("Unsupported token parameter")
+            throw IllegalArgumentException("不支持的输出 Token 参数。")
         }
         if (responseFormatMode !in setOf("auto", "json_object", "prompt_only")) {
-            throw IllegalArgumentException("Unsupported response format mode")
+            throw IllegalArgumentException("不支持的 JSON 输出约束模式。")
         }
 
         // 只允许复用"同一档案且同一接口地址"的已存密钥。不能回退到活动档案：
@@ -230,7 +230,7 @@ class SettingsManagementService(
         val keyOptional = provider.trim().equals("ollama", ignoreCase = true)
 
         if (effectiveApiKey.isBlank() && !keyOptional) {
-            return testResult(false, provider, model, 0, "API key not found for profile: $effectiveProfileId")
+            return testResult(false, provider, model, 0, "该模型档案还没有可用的 API Key，请先填写或保存。")
         }
 
         val resolvedBaseUrl = resolveProbeBaseUrl(provider, baseUrl)
@@ -257,7 +257,7 @@ class SettingsManagementService(
             .toInt()
         return result.fold(
             onSuccess = { testResult(true, provider, model, latencyMs, "Connection successful") },
-            onFailure = { error -> testResult(false, provider, model, latencyMs, error.message ?: "Model connection failed") }
+            onFailure = { error -> testResult(false, provider, model, latencyMs, error.message ?: "模型连接失败。") }
         )
     }
 
@@ -294,14 +294,14 @@ class SettingsManagementService(
         temperature: Double? = null,
         responseFormatMode: String = "auto",
     ): ModelCapabilityReportDto {
-        require(provider.isNotBlank() && model.isNotBlank()) { "Provider and model cannot be blank" }
-        require(maxTokens in 0..16000) { "maxTokens must be between 0 and 16000" }
+        require(provider.isNotBlank() && model.isNotBlank()) { "请选择模型服务商并填写模型名称。" }
+        require(maxTokens in 0..16000) { "最大输出 Token 需要在 0 到 16000 之间。" }
         validateTemperature(temperature)
         require(tokenParameter in setOf("auto", "max_tokens", "max_completion_tokens")) {
-            "Unsupported token parameter"
+            "不支持的输出 Token 参数。"
         }
         require(responseFormatMode in setOf("auto", "json_object", "prompt_only")) {
-            "Unsupported response format mode"
+            "不支持的 JSON 输出约束模式。"
         }
         val effectiveProfileId = profileId.trim()
         val effectiveApiKey = resolveProbeApiKey(
@@ -312,7 +312,7 @@ class SettingsManagementService(
         )
         val keyOptional = provider.trim().equals("ollama", ignoreCase = true)
         require(effectiveApiKey.isNotBlank() || keyOptional) {
-            "API key not found for profile: $effectiveProfileId"
+            "该模型档案还没有可用的 API Key，请先填写或保存。"
         }
         val client = modelProbeClient(effectiveProfileId, requestTimeoutSeconds)
         return try {
@@ -334,7 +334,7 @@ class SettingsManagementService(
 
     private fun validateTemperature(temperature: Double?) {
         require(temperature == null || (temperature.isFinite() && temperature in 0.0..2.0)) {
-            "temperature must be between 0 and 2"
+            "温度需要在 0 到 2 之间。"
         }
     }
 

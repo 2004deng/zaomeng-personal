@@ -181,6 +181,12 @@ class ModelProfileEditorViewModel(
                         profileId = request.profileId,
                     ),
                 )
+                if (!tested.ok) {
+                    mutableState.update {
+                        it.copy(testing = false, error = tested.message.ifBlank { "模型连接失败。" })
+                    }
+                    return@launch
+                }
                 mutableState.update {
                     it.copy(testing = false, message = "连接成功：${tested.provider} / ${tested.model}（${tested.latencyMs} ms）")
                 }
@@ -423,11 +429,12 @@ fun modelReasoningEfforts(
     }
     if (baseUrl.contains("token.sensenova.cn", ignoreCase = true)) {
         // 日日新开放平台：sensenova-* 用 reasoning_effort 控制思考，DeepSeek/GLM 系用 thinking 对象；
-        // kimi-k3 没有可靠的思考档位资料，只提供 auto/off。
-        return if (normalizedModel.startsWith("kimi-")) {
-            listOf("auto", "off")
-        } else {
-            listOf("auto", "off", "low", "medium", "high", "xhigh")
+        // glm-5.2 与 deepseek-v4.1-flash 额外支持最强 max 档；kimi-k3 没有可靠的思考档位资料，只提供 auto/off。
+        return when {
+            normalizedModel.startsWith("kimi-") -> listOf("auto", "off")
+            normalizedModel == "glm-5.2" || normalizedModel.startsWith("deepseek-v4.1-") ->
+                listOf("auto", "off", "low", "medium", "high", "xhigh", "max")
+            else -> listOf("auto", "off", "low", "medium", "high", "xhigh")
         }
     }
     if (normalizedModel.startsWith("deepseek-v4-")) {

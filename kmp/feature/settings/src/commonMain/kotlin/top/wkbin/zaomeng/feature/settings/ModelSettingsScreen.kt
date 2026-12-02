@@ -373,7 +373,7 @@ fun ModelProfileEditorScreen(
                                     color = COUITheme.colorScheme.labelPrimary,
                                 )
                                 Text(
-                                    "建议：${report.recommendedMaxTokens} Token · ${reasoningEffortLabel(report.recommendedReasoningEffort)} · ${report.recommendedTokenParameter} · ${responseFormatModeLabel(report.recommendedResponseFormatMode)}",
+                                    "候选（显式应用后修改档案）：${report.recommendedMaxTokens} Token · ${reasoningEffortLabel(report.recommendedReasoningEffort)} · Token参数${capabilityStatusLabel(report.tokenParameterStatus)} · ${report.recommendedTokenParameter} · ${responseFormatModeLabel(report.recommendedResponseFormatMode)}",
                                     style = COUITheme.textStyles.bodyM,
                                     color = COUITheme.colorScheme.labelPrimary,
                                 )
@@ -386,7 +386,8 @@ fun ModelProfileEditorScreen(
                                 }
                                 Button(
                                     onClick = viewModel::applyCapabilityRecommendation,
-                                    enabled = report.ok,
+                                    enabled = report.ok && report.tokenParameterStatus == "supported" &&
+                                        report.responseFormatStatus != "unknown",
                                     modifier = Modifier.fillMaxWidth(),
                                     colors = ButtonDefaults.buttonColorsPrimary(),
                                 ) {
@@ -813,6 +814,7 @@ private fun reasoningEffortLabel(value: String): String = when (value) {
     "medium" -> "中"
     "high" -> "高"
     "xhigh" -> "极高"
+    "max" -> "最强（max）"
     else -> "自动"
 }
 

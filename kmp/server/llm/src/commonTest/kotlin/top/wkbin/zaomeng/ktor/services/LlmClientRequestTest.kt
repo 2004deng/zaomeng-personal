@@ -36,6 +36,7 @@ class LlmClientRequestTest {
     fun `senseNova gateway uses max_tokens and maps reasoning levels safely`() {
         val baseUrl = "https://token.sensenova.cn/v1"
 
+        assertEquals(true, LlmClient.streamUsageOptions(mapOf("base_url" to baseUrl))?.include_usage)
         assertEquals(
             "max_tokens",
             LlmClient.resolveTokenParameter(
@@ -59,7 +60,19 @@ class LlmClientRequestTest {
         val strongest = LlmClient.resolveReasoningParams(
             mapOf("base_url" to baseUrl, "model" to "glm-5.2", "reasoning_effort" to "max"),
         )
-        assertEquals("xhigh", strongest.second)
+        assertEquals("max", strongest.second)
+        assertEquals(
+            "xhigh",
+            LlmClient.resolveReasoningParams(
+                mapOf("base_url" to baseUrl, "model" to "deepseek-v4-flash", "reasoning_effort" to "max"),
+            ).second,
+        )
+        assertEquals(
+            "max",
+            LlmClient.resolveReasoningParams(
+                mapOf("base_url" to baseUrl, "model" to "deepseek-v4.1-flash", "reasoning_effort" to "max"),
+            ).second,
+        )
         assertEquals(
             null,
             LlmClient.resolveReasoningParams(

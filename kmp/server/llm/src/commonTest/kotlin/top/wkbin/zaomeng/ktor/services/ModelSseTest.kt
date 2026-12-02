@@ -134,4 +134,16 @@ class ModelSseTest {
         consumeModelSse(source, json) { _, _ -> delivered = true }
         assertTrue(delivered)
     }
+
+    @Test
+    fun `flash lite reasoning field decodes for display`() = runBlocking {
+        val chunks = mutableListOf<LlmClient.StreamChunk>()
+        consumeModelSse(
+            lines("data: {\"choices\":[{\"delta\":{\"reasoning\":\"轻想\"}}]}\n\ndata: [DONE]\n\n"),
+            json,
+        ) { chunk, _ ->
+            chunks += chunk
+        }
+        assertEquals("轻想", chunks[0].choices[0].delta?.reasoning)
+    }
 }

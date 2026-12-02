@@ -100,10 +100,11 @@ class LlmClient(
          * 日日新开放平台（token.sensenova.cn）：
          * - sensenova-* 用 reasoning_effort:"none" 关闭思考（官方文档与实测）；
          * - DeepSeek / GLM 系用 thinking:{"type":"disabled"} 关闭思考；
-         * - 统一把 max 收敛为 xhigh，避开 deepseek-v4-flash 对 max 返回 400 的限制。
+         * - glm-5.2 与 deepseek-v4.1-flash 保留 max；其余模型把 max 收敛为 xhigh，避开 deepseek-v4-flash 对 max 返回 400。
          */
         private fun senseNovaReasoningParams(model: String, effort: String): Pair<JsonObject?, String?> {
-            if (model.startsWith("sensenova-")) {
+            val normalized = model.trim().lowercase()
+            if (normalized.startsWith("sensenova-")) {
                 val value = when (effort) {
                     "off" -> "none"
                     "max" -> "xhigh"
@@ -112,7 +113,15 @@ class LlmClient(
                 return null to value
             }
             if (effort == "off") return DISABLED_THINKING to null
-            return null to if (effort == "max") "xhigh" else effort
+            // glm-5.2 与 deepseek-v4.1-flash 支持最强 max；deepseek-v4-flash 等对 max 返回 400，收敛为 xhigh。
+            val value = if (effort == "max" && (normalized == "glm-5.2" || normalized.startsWith("deepseek-v4.1-"))) {
+                "max"
+            } else if (effort == "max") {
+                "xhigh"
+            } else {
+                effort
+            }
+            return null to value
         }
 
         fun resolveTokenParameter(profile: Map<String, String>, model: String): String {
@@ -143,7 +152,8 @@ class LlmClient(
             val provider = profile["provider"]?.trim()?.lowercase().orEmpty()
             val baseUrl = profile["base_url"]?.trim()?.lowercase().orEmpty()
             return if (provider == "openai" || provider == "anthropic" ||
-                "api.deepseek.com" in baseUrl || "api.openai.com" in baseUrl || "api.anthropic.com" in baseUrl
+                "api.deepseek.com" in baseUrl || "api.openai.com" in baseUrl || "api.anthropic.com" in baseUrl ||
+                "token.sensenova.cn" in baseUrl
             ) {
                 StreamOptions(include_usage = true)
             } else {
@@ -214,6 +224,9 @@ class LlmClient(
         val content: String? = null,
         @SerialName("reasoning_content")
         val reasoningContent: String? = null,
+        // 日日新 Flash-Lite 的思考内容使用 reasoning 字段，其余模型使用 reasoning_content。
+        @SerialName("reasoning")
+        val reasoning: String? = null,
     )
 
     @Serializable
@@ -642,7 +655,7 @@ class LlmClient(
     }
 
     private fun shouldStopCapabilityProbes(failure: CapabilityProbeResult.Failure): Boolean =
-        failure.statusCode == null || failure.statusCode == 408 || failure.statusCode == 429 || (failure.statusCode ?: 0) >= 500
+        failure.statusCode == null || failure.statusCode == 408 || failure.statusCode == 429 || failure.statusCode >= 500
 
     private fun capabilityFailureWarning(stage: String, failure: CapabilityProbeResult.Failure): String {
         val status = failure.statusCode?.let { "HTTP $it" } ?: "网络错误"
@@ -806,12 +819,13 @@ class LlmClient(
 
         val normalizedModel = model.lowercase()
         val isReasoningModel = normalizedModel.startsWith("gpt-5") ||
-            listOf("o1", "o3", "o4", "deepseek-v4-").any(normalizedModel::startsWith) ||
+            listOf("o1", "o3", "o4", "deepseek-v4-", "deepseek-v4.").any(normalizedModel::startsWith) ||
+            normalizedModel == "deepseek-flash" ||
             ("token.sensenova.cn" in baseUrl.lowercase() &&
                 listOf("sensenova-", "glm-").any(normalizedModel::startsWith))
         val offProfile = workingProfile + ("reasoning_effort" to "off")
         val offControls = resolveReasoningParams(offProfile)
-        var reasoningOffSupported = false
+        var reasoningOffSupported = !isReasoningModel
         var reasoningOffStatus = if (isReasoningModel) "unknown" else "not_required"
         if (!isReasoningModel) {
             reasoningOffSupported = true
@@ -986,7 +1000,7 @@ class LlmClient(
                         contentBuilder.append(it)
                         onDelta(it)
                     }
-                    delta?.reasoningContent?.takeIf { it.isNotEmpty() }?.let(onReasoning)
+                    (delta?.reasoningContent ?: delta?.reasoning)?.takeIf { it.isNotEmpty() }?.let(onReasoning)
                     chunk.choices.firstOrNull()?.finishReason?.let { finishReason = it }
             }
 
@@ -1070,7 +1084,7 @@ class LlmClient(
                         if (firstContentAt == null) firstContentAt = nowEpochMillis()
                         emit(it)
                     }
-                    delta?.reasoningContent?.takeIf { it.isNotEmpty() }?.let { onReasoning?.invoke(it) }
+                    (delta?.reasoningContent ?: delta?.reasoning)?.takeIf { it.isNotEmpty() }?.let { onReasoning?.invoke(it) }
             }
             status = "completed"
         }

@@ -65,10 +65,25 @@ class ModelReasoningCapabilitiesTest {
         assertEquals("商汤日日新", catalog.title)
         assertEquals("openai-compatible", catalog.provider)
         assertEquals("https://token.sensenova.cn/v1", catalog.baseUrl)
-        assertTrue(catalog.models.any { it.id == "sensenova-6.8-flash-lite" })
         assertEquals(
-            listOf("auto", "off", "low", "medium", "high", "xhigh"),
+            listOf(
+                "sensenova-6.8-flash-lite",
+                "deepseek-v4-flash",
+                "deepseek-flash",
+                "deepseek-v4.1-flash",
+                "deepseek-v4-pro",
+                "glm-5.2",
+                "kimi-k3",
+            ),
+            catalog.models.map { it.id },
+        )
+        assertEquals(
+            listOf("auto", "off", "low", "medium", "high", "xhigh", "max"),
             modelReasoningEfforts(catalog.provider, catalog.baseUrl, "glm-5.2"),
+        )
+        assertEquals(
+            listOf("auto", "off", "low", "medium", "high", "xhigh", "max"),
+            modelReasoningEfforts(catalog.provider, catalog.baseUrl, "deepseek-v4.1-flash"),
         )
         assertEquals(
             listOf("auto", "off"),

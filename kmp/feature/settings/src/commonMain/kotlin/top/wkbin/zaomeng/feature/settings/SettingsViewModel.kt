@@ -92,6 +92,8 @@ val modelCatalogs = listOf(
         listOf(
             ModelChoice("sensenova-6.8-flash-lite", "日日新 6.8 Flash-Lite"),
             ModelChoice("deepseek-v4-flash", "DeepSeek V4 Flash"),
+            ModelChoice("deepseek-flash", "DeepSeek Flash"),
+            ModelChoice("deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
             ModelChoice("deepseek-v4-pro", "DeepSeek V4 Pro"),
             ModelChoice("glm-5.2", "GLM-5.2"),
             ModelChoice("kimi-k3", "Kimi K3")
@@ -288,6 +290,12 @@ class SettingsViewModel(
                         profileId = current.selectedProfileId,
                     ),
                 )
+                if (!tested.ok) {
+                    mutableState.update {
+                        it.copy(testing = false, error = tested.message.ifBlank { "模型连接失败。" })
+                    }
+                    return@launch
+                }
                 mutableState.update {
                     it.copy(
                         testing = false,
