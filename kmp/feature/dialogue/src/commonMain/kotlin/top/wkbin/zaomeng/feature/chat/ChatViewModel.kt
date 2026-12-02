@@ -950,12 +950,40 @@ class ChatViewModel(
                     return@launch
                 }
                 if (operation != null) {
-                    updateRecoveryState(requestId, snapshot) {
-                        it.copy(
-                            recovering = false,
-                            sendOutcomeUnknown = true,
-                            error = "这轮仍在处理中，可以稍后核对或恢复会话。",
+                    val retained = snapshot.retainedSend
+                    if (retained != null) {
+                        updateRecoveryState(requestId, snapshot) { current ->
+                            current.copy(
+                                recovering = false,
+                                sendOutcomeUnknown = false,
+                                pendingUserMessage = current.pendingUserMessage?.copy(
+                                    status = PendingUserMessageStatus.Sending,
+                                    statusText = "正在恢复同一次发送",
+                                    retryable = false,
+                                ),
+                                error = "正在恢复上一条发送，不会重复生成。",
+                            )
+                        }
+                        val replaySnapshot = state.value
+                        streamEngine.start(
+                            snapshot = replaySnapshot,
+                            message = retained.message,
+                            messageKind = retained.messageKind,
+                            speakerOverride = retained.speakerOverride,
+                            operationId = retained.operationId,
+                            suppressTranscriptMessage = retained.suppressTranscriptMessage,
                         )
+                    } else {
+                        updateRecoveryState(requestId, snapshot) { current ->
+                            current.copy(
+                                recovering = false,
+                                sendOutcomeUnknown = true,
+                                pendingUserMessage = current.pendingUserMessage?.copy(
+                                    statusText = "这轮仍在处理中，可以稍后再次核对。",
+                                ),
+                                error = "这轮仍在处理中，可以稍后核对或恢复会话。",
+                            )
+                        }
                     }
                     return@launch
                 }
@@ -1053,6 +1081,9 @@ class ChatViewModel(
                 updateRecoveryState(requestId, snapshot) {
                     it.copy(
                         recovering = false,
+                        pendingUserMessage = it.pendingUserMessage?.copy(
+                            statusText = "暂时无法核对，点击此处重试；消息仍已保留。",
+                        ),
                         error = error.readableMessage("暂时无法核对发送结果，请稍后重试。"),
                     )
                 }

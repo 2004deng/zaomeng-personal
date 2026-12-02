@@ -348,12 +348,12 @@ fun ModelProfileEditorScreen(
                         item {
                             EditorSection("能力检测结果") {
                                 Text(
-                                    "首字符 ${report.ttftMs} ms · 完整 ${report.totalMs} ms",
+                                    "首字符：" + (if (report.ttftObserved) "${report.ttftMs} ms" else "未观测") + " · SSE 用时 ${report.totalMs} ms",
                                     style = COUITheme.textStyles.bodyM,
                                     color = COUITheme.colorScheme.labelPrimary,
                                 )
                                 Text(
-                                    "流式：${if (report.streamSupported) "支持" else "不支持"} · 真流式：${if (report.trueStreaming) "是" else "否"}",
+                                    "流式：${capabilityStatusLabel(report.streamStatus)} · 真流式：${capabilityStatusLabel(report.trueStreamingStatus)}",
                                     style = COUITheme.textStyles.bodyM,
                                     color = COUITheme.colorScheme.labelPrimary,
                                 )
@@ -363,7 +363,7 @@ fun ModelProfileEditorScreen(
                                     color = COUITheme.colorScheme.labelSecondary,
                                 )
                                 Text(
-                                    "结构化遵循率 ${report.jsonNdjsonAdherence}% · response_format ${if (report.responseFormatSupported) "支持" else "不支持"}",
+                                    "结构化遵循率 ${if (report.structuredAdherenceStatus == "measured") "${report.jsonNdjsonAdherence}%" else "未知"} · response_format ${capabilityStatusLabel(report.responseFormatStatus)}",
                                     style = COUITheme.textStyles.bodyM,
                                     color = COUITheme.colorScheme.labelPrimary,
                                 )
@@ -386,6 +386,7 @@ fun ModelProfileEditorScreen(
                                 }
                                 Button(
                                     onClick = viewModel::applyCapabilityRecommendation,
+                                    enabled = report.ok,
                                     modifier = Modifier.fillMaxWidth(),
                                     colors = ButtonDefaults.buttonColorsPrimary(),
                                 ) {
@@ -813,6 +814,12 @@ private fun reasoningEffortLabel(value: String): String = when (value) {
     "high" -> "高"
     "xhigh" -> "极高"
     else -> "自动"
+}
+
+private fun capabilityStatusLabel(value: String): String = when (value) {
+    "supported" -> "支持"
+    "unsupported" -> "不支持"
+    else -> "未知"
 }
 
 private fun reasoningOffStatusLabel(value: String): String = when (value) {

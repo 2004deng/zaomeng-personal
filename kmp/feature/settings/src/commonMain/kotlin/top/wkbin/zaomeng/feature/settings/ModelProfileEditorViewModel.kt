@@ -216,19 +216,10 @@ class ModelProfileEditorViewModel(
                     it.copy(
                         detecting = false,
                         capabilityReport = report,
-                        maxTokens = report.recommendedMaxTokens.toString(),
-                        reasoningEffort = normalizedReasoningEffort(
-                            it.provider,
-                            it.baseUrl,
-                            it.model,
-                            report.recommendedReasoningEffort,
-                        ),
-                        tokenParameter = report.recommendedTokenParameter,
-                        responseFormatMode = report.recommendedResponseFormatMode,
                         message = if (report.ok) {
-                            "模型能力检测完成，推荐配置已填入，保存后生效。"
+                            "模型能力检测完成；检查结果后可选择应用推荐配置。"
                         } else {
-                            "检测完成，但接口未通过核心能力探测，请先检查警告。"
+                            "检测完成，但未能确认核心能力；当前配置未更改，请检查警告。"
                         },
                     )
                 }
@@ -242,7 +233,7 @@ class ModelProfileEditorViewModel(
 
     fun applyCapabilityRecommendation() {
         mutableState.update { current ->
-            val report = current.capabilityReport ?: return@update current
+            val report = current.capabilityReport?.takeIf { it.ok } ?: return@update current
             current.copy(
                 maxTokens = report.recommendedMaxTokens.toString(),
                 reasoningEffort = normalizedReasoningEffort(

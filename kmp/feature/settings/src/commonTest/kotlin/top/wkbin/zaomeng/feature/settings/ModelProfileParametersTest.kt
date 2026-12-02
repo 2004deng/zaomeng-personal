@@ -66,6 +66,39 @@ class ModelProfileParametersTest {
     }
 
     @Test
+    fun `failed capability detection does not overwrite unsaved profile settings`() = runTest(dispatcher) {
+        val repository = RecordingModelSettingsRepository().apply {
+            capabilityReport = ModelCapabilityReportDto(
+                ok = false,
+                recommendedMaxTokens = 8192,
+                recommendedReasoningEffort = "off",
+                recommendedTokenParameter = "max_tokens",
+                recommendedResponseFormatMode = "prompt_only",
+                warnings = listOf("HTTP 429 rate limited"),
+            )
+        }
+        val editor = ModelProfileEditorViewModel(repository, "test")
+        advanceUntilIdle()
+
+        editor.updateMaxTokens("1536")
+        editor.updateReasoningEffort("high")
+        editor.updateTokenParameter("max_completion_tokens")
+        editor.updateResponseFormatMode("json_object")
+        val before = editor.state.value
+
+        editor.detectCapabilities()
+        advanceUntilIdle()
+
+        val after = editor.state.value
+        assertEquals(before.maxTokens, after.maxTokens)
+        assertEquals(before.reasoningEffort, after.reasoningEffort)
+        assertEquals(before.tokenParameter, after.tokenParameter)
+        assertEquals(before.responseFormatMode, after.responseFormatMode)
+        assertEquals(before.isDirty, after.isDirty)
+        assertEquals(repository.capabilityReport, after.capabilityReport)
+    }
+
+    @Test
     fun `invalid temperature is rejected without silently changing its value`() = runTest(dispatcher) {
         val repository = RecordingModelSettingsRepository()
         val editor = ModelProfileEditorViewModel(repository, "test")
@@ -114,6 +147,7 @@ private class RecordingModelSettingsRepository : ModelSettingsRepository {
     var saved: SaveModelSettingsRequest? = null
     var tested: TestModelSettingsRequest? = null
     var detected: TestModelSettingsRequest? = null
+    var capabilityReport = ModelCapabilityReportDto(ok = true)
     override suspend fun getModelSettings() = settings
     override suspend fun discoverModels(request: DiscoverModelsRequest) = emptyList<String>()
     override suspend fun saveModelSettings(request: SaveModelSettingsRequest): ModelSettingsDto {
@@ -126,7 +160,7 @@ private class RecordingModelSettingsRepository : ModelSettingsRepository {
     }
     override suspend fun detectModelCapabilities(request: TestModelSettingsRequest): ModelCapabilityReportDto {
         detected = request
-        return ModelCapabilityReportDto(ok = true)
+        return capabilityReport
     }
     override suspend fun activateModelProfile(profileId: String) = settings
     override suspend fun deleteModelProfile(profileId: String) = settings

@@ -98,6 +98,23 @@ class ModelCompatibilityTest {
     }
 
     @Test
+    fun `capability detection stops probing when the provider rate limits the first request`() = runBlocking {
+        withModelServer(errorBody = """{"error":{"code":"rate_limit_exceeded","message":"slow down"}}""", status = 429) { fixture ->
+            fixture.save()
+            val report = fixture.settings.detectModelCapabilities(
+                provider = "openai-compatible", model = "gpt-5-local", baseUrl = fixture.baseUrl, profileId = "test",
+            )
+
+            assertFalse(report.ok)
+            assertEquals(1, fixture.requests.size, "a rate-limited request must not trigger more capability probes")
+            assertEquals("unknown", report.tokenParameterStatus)
+            assertEquals("unknown", report.streamStatus)
+            assertEquals("unknown", report.responseFormatStatus)
+            assertFalse(report.ttftObserved)
+        }
+    }
+
+    @Test
     fun `HTTP 200 provider errors fail tests completions both streams and capability reports`() = runBlocking {
         withModelServer(errorBody = """{"error":{"code":"invalid_parameter","message":"temperature rejected"}}""") { fixture ->
             fixture.save()

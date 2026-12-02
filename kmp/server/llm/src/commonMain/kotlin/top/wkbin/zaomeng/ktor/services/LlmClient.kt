@@ -628,6 +628,28 @@ class LlmClient(
         }
     }
 
+    private sealed interface CapabilityProbeResult {
+        data class Success(val response: ChatCompletionResponse) : CapabilityProbeResult
+        data class Failure(val statusCode: Int?, val message: String) : CapabilityProbeResult
+    }
+
+    private fun isExplicitParameterRejection(failure: CapabilityProbeResult.Failure, parameter: String): Boolean {
+        val status = failure.statusCode ?: return false
+        if (status !in 400..499 || status == 429) return false
+        val message = failure.message.lowercase()
+        return parameter.lowercase() in message &&
+            listOf("unsupported", "unknown", "unrecognized", "invalid", "not allowed", "does not support").any(message::contains)
+    }
+
+    private fun shouldStopCapabilityProbes(failure: CapabilityProbeResult.Failure): Boolean =
+        failure.statusCode == null || failure.statusCode == 408 || failure.statusCode == 429 || (failure.statusCode ?: 0) >= 500
+
+    private fun capabilityFailureWarning(stage: String, failure: CapabilityProbeResult.Failure): String {
+        val status = failure.statusCode?.let { "HTTP $it" } ?: "网络错误"
+        val reason = failure.message.take(120).takeIf(String::isNotBlank)
+        return "$stage 探测未完成：$status" + (reason?.let { " · $it" } ?: "")
+    }
+
     /** 探测使用同一档案参数，仅对待测的 token、JSON 格式或关闭推理控制做单项替换。 */
     suspend fun detectCapabilities(
         provider: String,
@@ -653,26 +675,52 @@ class LlmClient(
         } else {
             "max_tokens"
         }
-        suspend fun tokenProbe(parameter: String): Boolean = postCapabilityRequest(
+        var shouldStopProbes = false
+        var tokenParameterStatus = "unknown"
+        suspend fun tokenProbe(parameter: String): CapabilityProbeResult = postCapabilityRequest(
             endpoint, apiKey,
             capabilityRequest(profile + ("token_parameter" to parameter), maxTokens = 128),
-        ) != null
-        val workingTokenParameter = when {
-            tokenProbe(preferredTokenParameter) -> preferredTokenParameter
-            tokenProbe(alternateTokenParameter) -> {
-                warnings += "当前 token 参数不兼容，建议改用 $alternateTokenParameter。"
-                alternateTokenParameter
-            }
-            else -> {
-                warnings += "max_tokens 与 max_completion_tokens 均未通过当前配置探测；请检查温度、推理、JSON 配置和接口错误。"
+        )
+        val preferredProbe = tokenProbe(preferredTokenParameter)
+        val workingTokenParameter = when (preferredProbe) {
+            is CapabilityProbeResult.Success -> {
+                tokenParameterStatus = "supported"
                 preferredTokenParameter
             }
+            is CapabilityProbeResult.Failure -> {
+                if (isExplicitParameterRejection(preferredProbe, preferredTokenParameter)) {
+                    when (val alternateProbe = tokenProbe(alternateTokenParameter)) {
+                        is CapabilityProbeResult.Success -> {
+                            tokenParameterStatus = "supported"
+                            warnings += "当前 token 参数不兼容，已验证可改用 $alternateTokenParameter。"
+                            alternateTokenParameter
+                        }
+                        is CapabilityProbeResult.Failure -> {
+                            tokenParameterStatus = if (isExplicitParameterRejection(alternateProbe, alternateTokenParameter)) "unsupported" else "unknown"
+                            warnings += capabilityFailureWarning("备用 token 参数", alternateProbe)
+                            shouldStopProbes = true
+                            preferredTokenParameter
+                        }
+                    }
+                } else {
+                    warnings += capabilityFailureWarning("token 参数", preferredProbe)
+                    shouldStopProbes = true
+                    preferredTokenParameter
+                }
+            }
+        }
+        if (tokenParameterStatus == "unsupported") {
+            warnings += "max_tokens 与 max_completion_tokens 均被接口明确拒绝。"
         }
         val workingProfile = profile + ("token_parameter" to workingTokenParameter)
 
         val started = TimeSource.Monotonic.markNow()
         var ttftMs = 0
+        var ttftObserved = false
         var streamSupported = false
+        var streamStatus = "unknown"
+        var trueStreamingStatus = "unknown"
+        var streamFailureStatus: Int? = null
         var contentChunkCount = 0
         var lastContentAtMs = 0
         val chunkSizes = mutableListOf<Int>()
@@ -683,47 +731,78 @@ class LlmClient(
             maxTokens = 160,
             stream = true,
         )
-        try {
-            withStreamingHttpPost(
-                url = endpoint,
-                headers = authHeaders(apiKey),
-                body = json.encodeToString(ChatCompletionRequest.serializer(), streamRequest),
-            ) { response ->
-                if (response.statusCode !in 200..299) {
-                    throw modelApiError(response.statusCode, response.statusDescription, response.readRemainingText())
-                }
-                consumeModelSse(response::readUtf8Line, json) { chunk, bytes ->
-                    chunkSizes += bytes
-                    chunk.choices.firstOrNull()?.delta?.content?.takeIf(String::isNotEmpty)?.let { delta ->
-                        if (contentChunkCount == 0) ttftMs = started.elapsedNow().inWholeMilliseconds.coerceToInt()
-                        lastContentAtMs = started.elapsedNow().inWholeMilliseconds.coerceToInt()
-                        contentChunkCount += 1
-                        streamedContent.append(delta)
+        if (!shouldStopProbes) {
+            try {
+                withStreamingHttpPost(
+                    url = endpoint,
+                    headers = authHeaders(apiKey),
+                    body = json.encodeToString(ChatCompletionRequest.serializer(), streamRequest),
+                ) { response ->
+                    if (response.statusCode !in 200..299) {
+                        streamFailureStatus = response.statusCode
+                        throw modelApiError(response.statusCode, response.statusDescription, response.readRemainingText())
                     }
+                    consumeModelSse(response::readUtf8Line, json) { chunk, bytes ->
+                        chunkSizes += bytes
+                        chunk.choices.firstOrNull()?.delta?.content?.takeIf(String::isNotEmpty)?.let { delta ->
+                            if (contentChunkCount == 0) {
+                                ttftMs = started.elapsedNow().inWholeMilliseconds.coerceToInt()
+                                ttftObserved = true
+                            }
+                            lastContentAtMs = started.elapsedNow().inWholeMilliseconds.coerceToInt()
+                            contentChunkCount += 1
+                            streamedContent.append(delta)
+                        }
+                    }
+                    streamSupported = contentChunkCount > 0
                 }
-                streamSupported = contentChunkCount > 0
+                streamStatus = if (streamSupported) "supported" else "unknown"
+                if (!streamSupported) warnings += "SSE 请求完成，但没有观测到可见回复内容；流式能力未知。"
+            } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
+                throw cancelled
+            } catch (probeError: Exception) {
+                val failure = CapabilityProbeResult.Failure(streamFailureStatus, probeError.message.orEmpty())
+                streamStatus = if (isExplicitParameterRejection(failure, "stream") || isExplicitParameterRejection(failure, "streaming")) "unsupported" else "unknown"
+                warnings += capabilityFailureWarning("SSE 流式", failure)
+                shouldStopProbes = shouldStopCapabilityProbes(failure) || streamStatus == "unknown"
             }
-        } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            warnings += "SSE 流式探测失败：${error.message.orEmpty().take(160)}"
         }
         val totalMs = started.elapsedNow().inWholeMilliseconds.coerceToInt()
-        val ndjsonOk = streamSupported && validateNdjson(streamedContent.toString())
-        val trueStreaming = streamSupported && contentChunkCount > 1 && lastContentAtMs - ttftMs >= 15
+        val ndjsonOk = streamStatus == "supported" && validateNdjson(streamedContent.toString())
+        val trueStreaming = streamStatus == "supported" && contentChunkCount > 1 && lastContentAtMs - ttftMs >= 15
+        trueStreamingStatus = when (streamStatus) {
+            "supported" -> if (trueStreaming) "supported" else "unsupported"
+            "unsupported" -> "unsupported"
+            else -> "unknown"
+        }
         if (streamSupported && !trueStreaming) {
             warnings += "接口接受 stream=true，但正文未呈现可观测的分时增量，可能在网关缓冲后集中返回。"
         }
         if (streamSupported && !ndjsonOk) warnings += "模型未严格遵循 NDJSON 输出约束。"
 
-        val jsonResponse = postCapabilityRequest(
-            endpoint, apiKey,
-            capabilityRequest(workingProfile + ("response_format_mode" to "json_object"), maxTokens = 128),
-        )
-        val responseFormatSupported = jsonResponse?.let {
-            runCatching { json.parseToJsonElement(requireCompletionContent(it)).jsonObject }.isSuccess
-        } ?: false
-        if (!responseFormatSupported) warnings += "response_format=json_object 不可用，将继续依赖提示词约束和校验重试。"
+        var responseFormatSupported = false
+        var responseFormatStatus = "unknown"
+        if (!shouldStopProbes) {
+            when (val jsonProbe = postCapabilityRequest(
+                endpoint, apiKey,
+                capabilityRequest(workingProfile + ("response_format_mode" to "json_object"), maxTokens = 128),
+            )) {
+                is CapabilityProbeResult.Success -> {
+                    responseFormatSupported = runCatching {
+                        json.parseToJsonElement(requireCompletionContent(jsonProbe.response)).jsonObject
+                    }.isSuccess
+                    responseFormatStatus = if (responseFormatSupported) "supported" else "unsupported"
+                }
+                is CapabilityProbeResult.Failure -> {
+                    responseFormatStatus = if (isExplicitParameterRejection(jsonProbe, "response_format")) "unsupported" else "unknown"
+                    warnings += capabilityFailureWarning("response_format", jsonProbe)
+                    shouldStopProbes = shouldStopCapabilityProbes(jsonProbe)
+                }
+            }
+        }
+        if (responseFormatStatus == "unsupported") {
+            warnings += "response_format=json_object 被接口明确拒绝，将继续依赖提示词约束和校验重试。"
+        }
 
         val normalizedModel = model.lowercase()
         val isReasoningModel = normalizedModel.startsWith("gpt-5") ||
@@ -732,16 +811,21 @@ class LlmClient(
                 listOf("sensenova-", "glm-").any(normalizedModel::startsWith))
         val offProfile = workingProfile + ("reasoning_effort" to "off")
         val offControls = resolveReasoningParams(offProfile)
-        val reasoningOffSupported = !isReasoningModel ||
-            ((offControls.first != null || offControls.second != null) && postCapabilityRequest(
-                endpoint, apiKey, capabilityRequest(offProfile, maxTokens = 128),
-            ) != null)
-        val reasoningOffStatus = when {
-            !isReasoningModel -> "not_required"
-            reasoningOffSupported -> "supported"
-            else -> "unsupported"
+        var reasoningOffSupported = false
+        var reasoningOffStatus = if (isReasoningModel) "unknown" else "not_required"
+        if (!isReasoningModel) {
+            reasoningOffSupported = true
+        } else if (!shouldStopProbes && (offControls.first != null || offControls.second != null)) {
+            when (val offProbe = postCapabilityRequest(endpoint, apiKey, capabilityRequest(offProfile, maxTokens = 128))) {
+                is CapabilityProbeResult.Success -> { reasoningOffSupported = true; reasoningOffStatus = "supported" }
+                is CapabilityProbeResult.Failure -> {
+                    reasoningOffStatus = if (isExplicitParameterRejection(offProbe, "reasoning_effort") || isExplicitParameterRejection(offProbe, "thinking")) "unsupported" else "unknown"
+                    warnings += capabilityFailureWarning("关闭推理", offProbe)
+                    shouldStopProbes = shouldStopCapabilityProbes(offProbe)
+                }
+            }
         }
-        if (isReasoningModel && !reasoningOffSupported) warnings += "接口未确认支持关闭推理，建议保持 auto。"
+        if (isReasoningModel && reasoningOffStatus == "unsupported") warnings += "接口明确拒绝关闭推理参数，建议保持 auto。"
 
         val adherence = (if (ndjsonOk) 50 else 0) + (if (responseFormatSupported) 50 else 0)
         val recommendedMaxTokens = when {
@@ -750,19 +834,25 @@ class LlmClient(
             else -> 4096
         }
         return ModelCapabilityReportDto(
-            ok = streamSupported || responseFormatSupported,
+            ok = streamStatus == "supported" || responseFormatStatus == "supported",
             provider = provider,
             model = model,
             ttftMs = ttftMs,
+            ttftObserved = ttftObserved,
             totalMs = totalMs,
             streamSupported = streamSupported,
+            streamStatus = streamStatus,
             trueStreaming = trueStreaming,
+            trueStreamingStatus = trueStreamingStatus,
             sseChunkCount = chunkSizes.size,
             sseChunkMinBytes = chunkSizes.minOrNull() ?: 0,
             sseChunkAvgBytes = chunkSizes.takeIf { it.isNotEmpty() }?.average()?.toInt() ?: 0,
             sseChunkMaxBytes = chunkSizes.maxOrNull() ?: 0,
             jsonNdjsonAdherence = adherence,
+            structuredAdherenceStatus = if (streamStatus == "supported" && responseFormatStatus != "unknown") "measured" else "unknown",
             responseFormatSupported = responseFormatSupported,
+            responseFormatStatus = responseFormatStatus,
+            tokenParameterStatus = tokenParameterStatus,
             reasoningOffSupported = reasoningOffSupported,
             reasoningOffStatus = reasoningOffStatus,
             recommendedMaxTokens = recommendedMaxTokens,
@@ -784,18 +874,23 @@ class LlmClient(
         endpoint: String,
         apiKey: String,
         request: ChatCompletionRequest,
-    ): ChatCompletionResponse? = try {
+    ): CapabilityProbeResult = try {
         val response = httpClient.post(endpoint) {
             contentType(ContentType.Application.Json)
             if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey")
             setBody(request)
         }
+        val status = response.status.value
         val body = response.bodyAsText()
-        if (!response.status.isSuccess()) null else decodeCompletion(body).also { requireCompletionContent(it) }
+        if (!response.status.isSuccess()) {
+            CapabilityProbeResult.Failure(status, modelApiError(status, response.status.description, body).message.orEmpty())
+        } else {
+            CapabilityProbeResult.Success(decodeCompletion(body).also { requireCompletionContent(it) })
+        }
     } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
         throw cancelled
-    } catch (_: Exception) {
-        null
+    } catch (probeError: Exception) {
+        CapabilityProbeResult.Failure(null, probeError.message.orEmpty().take(160))
     }
 
     private fun decodeCompletion(body: String): ChatCompletionResponse {

@@ -140,6 +140,49 @@ class ChatFailedSendTest {
     }
 
     @Test
+    fun `reconciliation replays the same operation when its receipt is still generating`() = runTest(dispatcher) {
+        val f = Fixture()
+        f.operationStatus = "generating"
+        val appended = listOf(
+            TranscriptItemDto(role = "user", message = "核对中的消息", turnId = "op-retained"),
+            TranscriptItemDto(role = "character", speaker = "角色", message = "已恢复的回复", turnId = "op-retained"),
+        )
+        f.event = DialogueStreamEvent.Complete(
+            session = f.session.copy(revision = 2, transcriptCount = 3),
+            replayed = true,
+            operationId = "op-retained",
+            turnId = "op-retained",
+            baseRevision = f.session.revision,
+            committedRevision = 2,
+            appendedTranscript = appended,
+            transcriptCount = 3,
+        )
+        f.preferences.savePendingChatSend(
+            PendingChatSend(
+                runId = "run",
+                sessionId = "session",
+                operationId = "op-retained",
+                message = "核对中的消息",
+                messageKind = "dialogue",
+                baselineRevision = f.session.revision,
+                baselineCount = f.session.transcriptCount,
+            ),
+        )
+        val vm = viewModel(f)
+
+        vm.load("run", "session")
+        advanceUntilIdle()
+
+        assertFalse(vm.state.value.sending)
+        assertFalse(vm.state.value.sendOutcomeUnknown)
+        assertNull(vm.state.value.pendingUserMessage)
+        assertEquals(3, vm.state.value.session?.transcript?.size)
+        assertNull(f.preferences.getPendingChatSend("run", "session"))
+        assertEquals(1, f.requests.size)
+        assertEquals("op-retained", f.requests.single()[4])
+    }
+
+    @Test
     fun `local save failure prevents network send and retains original content`() = runTest(dispatcher) {
         val f = Fixture()
         val vm = viewModel(f)

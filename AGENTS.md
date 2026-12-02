@@ -138,3 +138,17 @@ Android 检查与出包：
 3. 关键失败路径有结构校验、边界处理和回归测试。
 4. 相关测试与 `assembleDebug`/`assembleRelease` 通过；无法在本机运行的验证已明确说明。
 5. 没有密钥、构建产物或大型重复资源进入版本控制。
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live in this repository's GitHub Issues; use the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Use the default five triage state labels. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+`single-context`: one repository-wide `GLOSSARY.md` at the root and architecture decisions in `docs/adr/`. See `docs/agents/domain.md`.
