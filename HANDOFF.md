@@ -1,9 +1,9 @@
 # 会话交接文档（造梦 / zaomeng-personal）
 
-> 更新时间：2026-12-03（Asia/Shanghai；第二批优化收尾）
+> 更新时间：2026-12-03（Asia/Shanghai；客户端增量展示验收收尾）
 > 仓库：`/root/workspace/zaomeng-personal`
-> 分支：`main`；本轮接手基线：`98679fa`；第一批本地提交：`044edde`；最新状态与验证以第 10 节为准。
-> 用途：给新会话接手用。先读本文第 10 节 + 根目录 `AGENTS.md`（以及 `kmp/server/AGENTS.md`）；前面章节保留历史记录。
+> 分支：`main`；历史接手基线：`98679fa`；前两批本地提交：`044edde`、`ab42d8c`；最新状态与验证以第 11 节为准。
+> 用途：给新会话接手用。先读本文第 11、10 节 + 根目录 `AGENTS.md`，再读目标目录最近的 `AGENTS.md`；前面章节保留历史记录。
 
 ---
 
@@ -11,13 +11,13 @@
 
 1. `cd /root/workspace/zaomeng-personal`，执行 `git status --short`、`git diff --stat`。
 2. 读根目录 `AGENTS.md` 与 `kmp/server/AGENTS.md`，遵守其中的模块边界、提示词同步、版本与密钥规则。
-3. 先读第 10 节确认本轮两批改动、验证结果和限制；第 1～9 节保留历史，不代表当前 HEAD。
+3. 先读第 11 节确认客户端验收和设备限制，再读第 10 节的两批后端改动；更早章节保留历史，不代表当前 HEAD。
 4. 不要覆盖、还原或删除与本任务无关的用户改动；未经用户明确要求，不要 commit / push。
 5. 构建和测试都在 `kmp/` 目录下运行 Gradle。
 
 可直接发给新会话的一句提示：
 
-> 请先阅读仓库根目录 HANDOFF.md 第 10 节、AGENTS.md 和 kmp/server/AGENTS.md，再核对 git status 与 git log；第一批约束提交为 044edde，本轮后续优化按第 10 节交接，不要自行 push 或覆盖工作区。
+> 请先阅读仓库根目录 HANDOFF.md 第 11、10 节、AGENTS.md 和目标目录最近的 AGENTS.md，再核对 git status 与 git log；前两批提交为 044edde、ab42d8c，客户端验收与设备限制见第 11 节，不要自行 push 或覆盖工作区。
 
 ---
 
@@ -419,4 +419,60 @@
 - 本轮优化随本节单独本地提交，提交信息：`统一对话白名单与回复上限并校准流式结果`。确切优化提交哈希从 `git log --oneline 044edde..HEAD` 与最终回执核对。
 - 未执行 push，未改写已有历史，未提交密钥、签名、数据库、缓存或构建产物；未调整版本号，未生成 release APK。
 - 尚未在真实设备执行本次旁白内心过滤/流式 UI 冒烟，未用真实模型 Key 验证；这些限制继续保留。第 9 节三项优化完成后无需再次实现，后续按用户新的指示处理。
+
+---
+
+## 11. 客户端增量展示验收（2026-12-03）
+
+> 本节补充第 10 节之后的客户端工作，不重开已完成的后端优化。接手基线与修改前 HEAD 均为 `ab42d8cbad0bf82fac9ff6c50e276c3eca4572c9`。用户授权继续推进验收并独立本地提交，lead 负责沟通，dialogue-finalizer 完成技术执行；未授权 push、安装或交付新安装包。
+
+**范围与最小修复**
+
+- 新增 `kmp/feature/dialogue/src/jvmTest/.../ChatStreamUiBehaviorTest.kt`，从 Repository 的事件输入调用真实 `ChatStreamEngine.start(...)`，断言可观察的 `ChatUiState`；没有通过读取私有缓冲区验证实现。
+- 该边界下先发 `inner_thought`、再发首个可见 `message` 时，旧逻辑已将即时 flush 额度用于心声，正文会等到后续合批。`ReplyDeltaBuffer` 现独立记录首个非空白 `message`，让它立即 flush，并在 reset 时复位。保留首个任意 delta 即时和后续既有 **40ms** 合批；没有增加打字延时、平台 API 或 EOF 缓冲。生产改动仅 `ChatStreamEngine.kt` 的 6 行新增、1 行删除。
+- 依据是根 `AGENTS.md:67–68` 与 `docs/adr/0002-ndjson-dialogue-streaming.md:14` 的首个可见正文即时要求。`docs/server-api.md:480,499` 的 SSE 契约没有承诺跨字段 `message` 必先于 `inner_thought`，因此该防御性修复落实已有客户端要求，没有变更 API，无需修改接口文档。
+- **可达性边界**：当前内嵌 `DialogueStreamParser.feed` 在每个对象内先处理非空 `message`、再处理 `inner_thought`，SSE 消费保持事件顺序。因此心声先到是合成的客户端契约边界输入，不能宣称已经从当前内嵌 producer 或真实设备端到端复现。
+
+**已执行的 3 项行为用例**
+
+1. `first message is visible immediately even when inner thought arrives first`：先显示心声，再收到正文“你”，不推进虚拟时间即可观察到正文，且仍在 sending 状态。
+2. `reset discards queued content and immediately displays the retry first message`：reset 清掉旧增量与待合批心声，重试首正文在虚拟时间 0 可见；推进调度器后旧内容不再出现。
+3. `lightweight completion preserves narration and history without duplicate or delayed replies`：保留 `scene` role 和有缺口的 index（3、5），角色心声不串入旁白；轻量 complete 合并旧历史与本轮条目，清掉 streaming/pending/sending，重复 complete 不重复追加，延后 flush 不重新带回旧流式状态。
+
+这些用例证明事件输入到 UI 状态输出，不证明实际 Compose 渲染、原始 SSE 解码、服务端旁白心声过滤或真实模型行为。另作静态核对：`TranscriptBubble` 的普通 scene 分支提前返回，阅读布局显式排除 scene 心声；未发现需修改的 UI 分支，未增加 UI 生产改动。
+
+**真实红绿与本轮验证**
+
+下列命令均从 `kmp/` 串行运行，没有重新跑已完成的后端回归。
+
+```bash
+# 同一首正文用例：修复前编译成功后断言失败，修复后原断言通过
+./gradlew :feature:dialogue:jvmTest \
+  --tests 'top.wkbin.zaomeng.feature.chat.ChatStreamUiBehaviorTest' \
+  --no-daemon --stacktrace --console=plain
+# red: bash-76f1fb0a2c1c43ab，exit 1，1 test / 1 failure；expected:<[你]> but was:<[]>
+# 首次 green: bash-4df4032f5f8b4ca4，exit 0，25s
+# 当前 3 用例 green: bash-e421085225db4813，exit 0，14s，3 tests / 0 failures / 0 errors / 0 skipped
+
+# 完整对话模块 JVM 回归 + Android 对话模块编译
+./gradlew :feature:dialogue:jvmTest :feature:dialogue:compileAndroidMain \
+  --no-daemon --stacktrace --console=plain
+# bash-81c5713cdfaa4b7b，exit 0，BUILD SUCCESSFUL in 33s
+# XML: 17 suites / 67 tests / 0 failures / 0 errors / 0 skipped；compileAndroidMain 实际执行
+
+# 按根 AGENTS 完成标准补应用集成验证，不作为版本发布或安装包交付
+./gradlew :app:androidApp:assembleDebug --no-daemon --stacktrace --console=plain
+# bash-45345517727545e2，exit 0，BUILD SUCCESSFUL in 22s
+# 275 actionable tasks: 23 executed, 252 up-to-date
+```
+
+本次 assemble 的 `mergeLibDexDebug`、`packageDebug`、`assembleDebug` 实际执行；资源合并、manifest 和 `validateSigningDebug` 等保持 up-to-date，不能写成重新全量执行。没有再次执行 Android lint 或声称运行了 Android 单测。保留既有 Gradle 实验选项/未启用部分模块 host test/deprecation 警告，以及 `ChatViewModel.kt:773` 的非空对象安全调用警告；本轮未改这些配置。
+
+**独立审查与交付边界**
+
+- lead 派发 fresh 两轴，只读本轮固定 `git diff ab42d8c -- <本轮路径>` 并另读未跟踪测试全文。Spec 的 `client-spec-reviewer`：Blocker 0，missing/extra/wrong 均 0，建议保留首正文修复。Standards 的 `client-standards-reviewer`：硬违规 0、阻塞 0、smell 0；非阻塞建议 1，后续可加空/纯空白首 message 的 0 虚拟时间用例，静态逻辑已正确，本轮按 lead 指示不扩大。两位均未运行 Gradle，执行证据来自 finalizer；Standards 已收到本轮 assemble 成功补证。
+- 本轮最近适用规范是根 `AGENTS.md` 与 ADR-0002，目标目录没有更近的 AGENTS。源码/测试在两轴审查及最终构建间保持冻结；最终文档、`git diff --check`、敏感路径检查和精确 stage 随本次独立本地提交完成。确切提交哈希从 `git log --oneline ab42d8c..HEAD` 与最终回执核对。
+- `standards-backup` 的只读真机前提检查实际调用应用列表，返回“手机操控已在 DSH 设置里关闭。请用户在 设置 → 手机操控 里打开后重启引擎。”因此未安装、打开或操作造梦应用，没有设备版本、旁白显示或真实流式 UI 冒烟结果，也没有通过其他通道绕过该关闭状态。
+- 未读取或输出模型密钥，未发真实模型请求；本轮也未取得应用当前模型配置的可核实状态，不能将未验证误写成“没有 Key”或“模型未配置”。设备控制可用及模型调用前提具备后，仍需真实设备/真实模型验收。
+- 本轮只提交客户端生产文件、对应 JVM 测试和本文 3 个文件；未调整版本号或签名、未修改后端或协议，未纳入密钥、数据库、缓存或构建产物，未 push。验证生成的本地 debug APK 不作交付，不执行安装。
 

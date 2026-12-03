@@ -575,10 +575,14 @@ internal class ChatStreamEngine(
 internal class ReplyDeltaBuffer {
     private val pending = mutableListOf<DialogueStreamEvent.Delta>()
     private var displayedFirstDelta = false
+    private var displayedFirstMessage = false
 
     fun enqueue(event: DialogueStreamEvent.Delta): Boolean {
         pending += event
-        if (displayedFirstDelta) return false
+        // A thought or empty delta must not consume the first visible message's immediate flush.
+        val firstMessage = !displayedFirstMessage && event.field == "message" && event.text.isNotBlank()
+        if (firstMessage) displayedFirstMessage = true
+        if (displayedFirstDelta && !firstMessage) return false
         displayedFirstDelta = true
         return true
     }
@@ -591,5 +595,6 @@ internal class ReplyDeltaBuffer {
     fun reset() {
         pending.clear()
         displayedFirstDelta = false
+        displayedFirstMessage = false
     }
 }
