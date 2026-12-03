@@ -14,9 +14,21 @@ fun modelRequestTimeoutMillis(rawSeconds: String?): Long {
     return seconds.coerceIn(1, MAX_MODEL_REQUEST_TIMEOUT_SECONDS) * 1000L
 }
 
+private val modelApiAddress = Regex("https?://([^/?#]+)(/[^?#]*)?", RegexOption.IGNORE_CASE)
+
+/** 兼容基础地址与完整对话端点，只去掉路径末尾的端点，保留主机和自定义代理前缀。 */
+fun normalizeModelApiBaseUrl(baseUrl: String): String {
+    val base = baseUrl.trim().trimEnd('/')
+    val path = modelApiAddress.matchEntire(base)?.groupValues?.get(2)
+    return if (path?.endsWith("/chat/completions") == true) base.removeSuffix("/chat/completions") else base
+}
+
+internal fun modelChatCompletionEndpoint(baseUrl: String): String =
+    "${normalizeModelApiBaseUrl(baseUrl)}/chat/completions"
+
 fun modelDiscoveryEndpoint(baseUrl: String): Url {
-    val base = baseUrl.trim().ifBlank { "https://api.openai.com/v1" }.trimEnd('/')
-    val address = Regex("https?://([^/?#]+)(/[^?#]*)?", RegexOption.IGNORE_CASE).matchEntire(base)
+    val base = normalizeModelApiBaseUrl(baseUrl).ifBlank { "https://api.openai.com/v1" }
+    val address = modelApiAddress.matchEntire(base)
     require(address != null && '@' !in address.groupValues[1] && base.none(Char::isWhitespace)) {
         "请填写有效的 HTTP 或 HTTPS 接口地址。"
     }

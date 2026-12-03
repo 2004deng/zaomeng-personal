@@ -8,12 +8,15 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import top.wkbin.zaomeng.ktor.models.DialogueResponse
 import top.wkbin.zaomeng.ktor.utils.InnerThoughtLimit
+import top.wkbin.zaomeng.ktor.utils.dialogueAnswerContent
+import top.wkbin.zaomeng.ktor.utils.hasStructuredDialogueStart
 
 /**
  * 对话回复解析器（迁移自 Python src/web/chat/helpers.py:parse_dialogue_responses）。
  *
  * 主协议为 NDJSON（每行一个 {speaker, message, inner_thought}）；同时兼容旧数组与 responses 包装对象：
- * - 支持代码围栏剥离与容错 JSON 定位（找首个 [ 或 { 截取）
+ * - 先剥离 JSON 字符串外的模型思考段；无标记的普通文字前缀拒绝回收其中的 JSON 示例
+ * - 支持代码围栏剥离与结构化输出内的容错 JSON 定位
  * - 过滤 speaker/message 为空的项
  * - speaker 规范化：精确/去空白匹配 allowedSpeakers；不在允许列表且不在禁止列表的 speaker 丢弃
  * - 无有效回复时抛异常（不 fallback 原文，避免把 JSON 当对话文本）
@@ -39,8 +42,11 @@ object DialogueResponseParser {
         responseLimit: Int = Int.MAX_VALUE,
     ): List<DialogueResponse> {
         require(responseLimit > 0) { "responseLimit must be positive." }
-        val text = content.trim()
+        val text = dialogueAnswerContent(content).text.trim()
         if (text.isEmpty()) throw IllegalArgumentException("Model returned an empty reply.")
+        require(hasStructuredDialogueStart(text)) {
+            "Model reply has an ambiguous prose prefix instead of a structured dialogue."
+        }
         val items = loadResponseItems(text)
         val allowed = allowedSpeakers.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         val aliasMap = buildSpeakerAliasMap(allowed)

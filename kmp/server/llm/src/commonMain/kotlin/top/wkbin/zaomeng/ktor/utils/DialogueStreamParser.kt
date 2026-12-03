@@ -13,6 +13,8 @@ class DialogueStreamParser(
 ) {
     private val buffer = StringBuilder()
     private val emittedLengths = mutableMapOf<String, Int>()
+    private var implicitThoughtEnd = 0
+    private var invalidated = false
 
     // 正则表达式：匹配 JSON 中的 "speaker": "
     private val speakerPattern = Regex(""""speaker"\s*:\s*"""")
@@ -22,6 +24,8 @@ class DialogueStreamParser(
     fun reset() {
         buffer.clear()
         emittedLengths.clear()
+        implicitThoughtEnd = 0
+        invalidated = false
     }
 
     /**
@@ -34,8 +38,17 @@ class DialogueStreamParser(
      * @return 投影出的事件列表
      */
     fun feed(delta: String): List<StreamEvent> {
+        require(!invalidated) { "模型输出的思考边界有歧义，请重新生成回复。" }
         buffer.append(delta)
-        val messages = projectMessages()
+        val answer = dialogueAnswerContent(buffer.toString())
+        if (answer.implicitThoughtEnd != implicitThoughtEnd && emittedLengths.isNotEmpty()) {
+            // A previously valid JSON prefix cannot be identified as reasoning until this
+            // late marker arrives. Stop rather than append a different answer at old offsets.
+            invalidated = true
+            throw IllegalArgumentException("模型在已显示的回复后返回了思考结束标记，无法安全继续，请重新生成回复。")
+        }
+        implicitThoughtEnd = answer.implicitThoughtEnd
+        val messages = if (hasStructuredDialogueStart(answer.text)) projectMessages(answer.text) else emptyList()
         val events = mutableListOf<StreamEvent>()
 
         val visibleMessages = messages.filterIndexed { index, message ->
@@ -104,8 +117,7 @@ class DialogueStreamParser(
         }
     }
 
-    private fun projectMessages(): List<ProjectedMessage> {
-        val raw = buffer.toString()
+    private fun projectMessages(raw: String): List<ProjectedMessage> {
         val messages = mutableListOf<ProjectedMessage>()
 
         // 查找所有 "speaker": " 的位置

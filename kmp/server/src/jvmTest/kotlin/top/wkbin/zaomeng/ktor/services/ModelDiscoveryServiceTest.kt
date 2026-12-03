@@ -24,6 +24,10 @@ class ModelDiscoveryServiceTest {
         listOf("/v1/models", "/other/v1/models").forEach { path ->
             server.createContext(path) { exchange ->
                 exchange.use {
+                    if (it.requestURI.path != path) {
+                        it.sendResponseHeaders(404, -1)
+                        return@use
+                    }
                     val model = when (it.requestHeaders.getFirst("Authorization")) {
                         null -> "public-model"
                         "Bearer saved-test-key" -> "private-model"
@@ -47,14 +51,23 @@ class ModelDiscoveryServiceTest {
         try {
             assertEquals(listOf("public-model"), settings.discoverModels(DiscoverModelsRequest(baseUrl)).models)
 
-            settings.saveModelSettings("openai-compatible", "private-model", baseUrl, "saved-test-key", profileId = profileId)
+            settings.saveModelSettings("openai-compatible", "private-model", "$baseUrl/chat/completions/", "saved-test-key", profileId = profileId)
+            assertEquals(baseUrl, storage.readModelSettings()?.profiles?.single()?.baseUrl)
+            assertEquals(
+                listOf("private-model"),
+                settings.discoverModels(DiscoverModelsRequest(" $baseUrl/chat/completions/ ", profileId = profileId)).models,
+            )
+            val saved = requireNotNull(storage.readModelSettings())
+            storage.writeModelSettings(saved.copy(
+                profiles = saved.profiles.map { it.copy(baseUrl = "$baseUrl/chat/completions/") },
+            ))
             assertEquals(
                 listOf("private-model"),
                 settings.discoverModels(DiscoverModelsRequest(baseUrl, profileId = profileId)).models,
             )
             assertEquals(
                 listOf("public-model"),
-                settings.discoverModels(DiscoverModelsRequest("$origin/other/v1", profileId = profileId)).models,
+                settings.discoverModels(DiscoverModelsRequest("$origin/other/v1/chat/completions", profileId = profileId)).models,
             )
 
             val error = assertFailsWith<ModelDiscoveryException> {

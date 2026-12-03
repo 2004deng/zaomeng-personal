@@ -21,6 +21,28 @@ class ModelDiscoveryTest {
     }
 
     @Test
+    fun acceptsFullCompletionEndpointsWithoutLosingCustomApiPrefixes() {
+        listOf(
+            "https://token.sensenova.cn/v1",
+            "https://example.com/compatible/v1",
+            "https://example.com",
+        ).forEach { base ->
+            assertEquals(
+                "$base/models",
+                modelDiscoveryEndpoint(" $base/chat/completions/ ").toString(),
+            )
+        }
+        assertEquals(
+            "https://chat/completions/models",
+            modelDiscoveryEndpoint("https://chat/completions").toString(),
+        )
+        assertEquals(
+            "https://example.com/chat/completions-extra/models",
+            modelDiscoveryEndpoint("https://example.com/chat/completions-extra").toString(),
+        )
+    }
+
+    @Test
     fun returnsUniqueSortedNonBlankIds() {
         val body = """{"object":"list","data":[{"id":"z","object":"model"},{"id":"a"},{"id":"z"},{"id":" "}]}"""
         assertEquals(listOf("a", "z"), parseDiscoveredModels(json, body))

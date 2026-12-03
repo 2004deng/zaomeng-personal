@@ -23,6 +23,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import top.wkbin.zaomeng.data.api.ModelCapabilityReportDto
+import top.wkbin.zaomeng.data.api.modelRequestConstraints
 import top.wkbin.zaomeng.data.api.DEFAULT_MODEL_REQUEST_TIMEOUT_SECONDS
 import top.wkbin.zaomeng.data.api.MAX_MODEL_REQUEST_TIMEOUT_SECONDS
 import top.wkbin.zaomeng.platform.PlatformLog
@@ -63,6 +64,7 @@ class LlmClient(
          * - low/medium/high/xhigh：OpenAI 推理模型发原值；DeepSeek v4 发映射值（medium→low，xhigh→max）；其他模型不发
          */
         val DISABLED_THINKING: JsonObject = buildJsonObject { put("type", "disabled") }
+        private val ENABLED_THINKING: JsonObject = buildJsonObject { put("type", "enabled") }
 
         /** 解析 thinking / reasoning_effort 请求参数（见 DISABLED_THINKING 注释）。 */
         fun resolveReasoningParams(profile: Map<String, String>): Pair<JsonObject?, String?> {
@@ -73,6 +75,11 @@ class LlmClient(
             val isDeepSeekV4Direct = isDeepSeekV4 && "api.deepseek.com" in baseUrl
             val isOpenAiReasoning = model.startsWith("gpt-5") ||
                 model.startsWith("o1") || model.startsWith("o3") || model.startsWith("o4")
+            if (modelRequestConstraints(baseUrl, model).thinkingRequired) {
+                // GLM-5.3 拒绝 disabled；旧档案的 off 按模型默认推理处理。
+                val supportedEffort = effort.takeUnless { it.isBlank() || it == "auto" || it == "off" }
+                return ENABLED_THINKING to supportedEffort
+            }
             if (effort.isEmpty() || effort == "auto") return null to null
             // 日日新开放平台的参数规则与官方 DeepSeek 端点不同，需先于 DeepSeek 分支处理。
             if ("token.sensenova.cn" in baseUrl) return senseNovaReasoningParams(model, effort)
@@ -98,8 +105,8 @@ class LlmClient(
 
         /**
          * 日日新开放平台（token.sensenova.cn）：
-         * - sensenova-* 用 reasoning_effort:"none" 关闭思考（官方文档与实测）；
-         * - DeepSeek / GLM 系用 thinking:{"type":"disabled"} 关闭思考；
+         * - sensenova-* 发送 reasoning_effort:"none" 请求关闭思考；部分网关仍在正文输出思考；
+         * - GLM-5.3 强制启用思考，由共享模型约束提前处理；其他 DeepSeek / GLM 系沿用 disabled；
          * - glm-5.x 与 deepseek-v4.1-flash 保留 max；其余模型把 max 收敛为 xhigh，避开 deepseek-v4-flash 对 max 返回 400。
          */
         private fun senseNovaReasoningParams(model: String, effort: String): Pair<JsonObject?, String?> {
@@ -143,9 +150,10 @@ class LlmClient(
             return if (requested == null) configured else minOf(requested, configured)
         }
 
-        /** 手动设置的档案温度覆写任务默认值；旧档案继续沿用各任务的温度。 */
+        /** 模型固定温度优先；其余模型沿用档案设置、任务值和旧版默认值。 */
         fun resolveRequestTemperature(profile: Map<String, String>, requested: Double?): Double =
-            profile["temperature"]?.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..2.0 }
+            modelRequestConstraints(profile["base_url"].orEmpty(), profile["model"].orEmpty()).fixedTemperature
+                ?: profile["temperature"]?.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..2.0 }
                 ?: requested ?: DEFAULT_TEMPERATURE
 
         internal fun streamUsageOptions(profile: Map<String, String>): StreamOptions? {
@@ -358,7 +366,7 @@ class LlmClient(
                 PlatformLog.e(TAG, "Anthropic native endpoint is not supported; configure an OpenAI-compatible gateway")
                 return emptyMap()
             }
-            val rawBaseUrl = profile.baseUrl?.trim()?.trimEnd('/')?.ifBlank { null }
+            val rawBaseUrl = profile.baseUrl?.let(::normalizeModelApiBaseUrl)?.ifBlank { null }
                 ?: if (provider.trim().equals("ollama", ignoreCase = true)) {
                     "http://127.0.0.1:11434/v1"
                 } else {
@@ -460,7 +468,7 @@ class LlmClient(
         var status = "failed"
         try {
             return retryWithBackoff(maxRetries = DEFAULT_MAX_RETRIES) {
-            val response: HttpResponse = httpClient.post("$baseUrl/chat/completions") {
+            val response: HttpResponse = httpClient.post(modelChatCompletionEndpoint(baseUrl)) {
                 timeout {
                     requestTimeoutMillis = timeoutMillis
                     socketTimeoutMillis = timeoutMillis
@@ -567,7 +575,7 @@ class LlmClient(
         return ChatCompletionRequest(
             model = model,
             messages = messages,
-            temperature = resolveRequestTemperature(profile, temperature),
+            temperature = resolveRequestTemperature(profile + ("model" to model), temperature),
             max_tokens = effectiveMaxTokens.takeIf { tokenParameter == "max_tokens" },
             maxCompletionTokens = effectiveMaxTokens.takeIf { tokenParameter == "max_completion_tokens" },
             stream = stream,
@@ -623,7 +631,7 @@ class LlmClient(
                 maxTokens = 128,
                 requireJsonObject = true,
             )
-            val response = httpClient.post("${baseUrl.trimEnd('/')}/chat/completions") {
+            val response = httpClient.post(modelChatCompletionEndpoint(baseUrl)) {
                 contentType(ContentType.Application.Json)
                 if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey")
                 setBody(request)
@@ -676,7 +684,7 @@ class LlmClient(
         responseFormatMode: String = "auto",
     ): ModelCapabilityReportDto {
         require(baseUrl.isNotBlank() && model.isNotBlank()) { "baseUrl and model are required" }
-        val endpoint = "${baseUrl.trimEnd('/')}/chat/completions"
+        val endpoint = modelChatCompletionEndpoint(baseUrl)
         val profile = probeProfile(
             provider, baseUrl, model, tokenParameter, configuredTemperature, reasoningEffort,
             responseFormatMode, configuredMaxTokens,
@@ -817,18 +825,22 @@ class LlmClient(
             warnings += "response_format=json_object 被接口明确拒绝，将继续依赖提示词约束和校验重试。"
         }
 
-        val normalizedModel = model.lowercase()
+        val normalizedModel = model.trim().lowercase()
         val isReasoningModel = normalizedModel.startsWith("gpt-5") ||
             listOf("o1", "o3", "o4", "deepseek-v4-", "deepseek-v4.").any(normalizedModel::startsWith) ||
             normalizedModel == "deepseek-flash" ||
             ("token.sensenova.cn" in baseUrl.lowercase() &&
                 listOf("sensenova-", "glm-").any(normalizedModel::startsWith))
+        val thinkingRequired = modelRequestConstraints(baseUrl, model).thinkingRequired
         val offProfile = workingProfile + ("reasoning_effort" to "off")
         val offControls = resolveReasoningParams(offProfile)
         var reasoningOffSupported = !isReasoningModel
         var reasoningOffStatus = if (isReasoningModel) "unknown" else "not_required"
         if (!isReasoningModel) {
             reasoningOffSupported = true
+        } else if (thinkingRequired) {
+            reasoningOffSupported = false
+            reasoningOffStatus = "unsupported"
         } else if (!shouldStopProbes && (offControls.first != null || offControls.second != null)) {
             when (val offProbe = postCapabilityRequest(endpoint, apiKey, capabilityRequest(offProfile, maxTokens = 128))) {
                 is CapabilityProbeResult.Success -> { reasoningOffSupported = true; reasoningOffStatus = "supported" }
@@ -839,7 +851,10 @@ class LlmClient(
                 }
             }
         }
-        if (isReasoningModel && reasoningOffStatus == "unsupported") warnings += "接口明确拒绝关闭推理参数，建议保持 auto。"
+        if (isReasoningModel && reasoningOffStatus == "unsupported") {
+            warnings += if (thinkingRequired) "该模型必须启用思考，不探测或推荐关闭推理。"
+                else "接口明确拒绝关闭推理参数，建议保持 auto。"
+        }
 
         val adherence = (if (ndjsonOk) 50 else 0) + (if (responseFormatSupported) 50 else 0)
         val recommendedMaxTokens = when {
@@ -870,7 +885,11 @@ class LlmClient(
             reasoningOffSupported = reasoningOffSupported,
             reasoningOffStatus = reasoningOffStatus,
             recommendedMaxTokens = recommendedMaxTokens,
-            recommendedReasoningEffort = if (reasoningOffSupported) "off" else reasoningEffort.ifBlank { "auto" },
+            recommendedReasoningEffort = when {
+                reasoningOffSupported -> "off"
+                thinkingRequired && reasoningEffort.trim().lowercase() == "off" -> "auto"
+                else -> reasoningEffort.ifBlank { "auto" }
+            },
             recommendedTokenParameter = workingTokenParameter,
             recommendedResponseFormatMode = if (responseFormatSupported) "json_object" else "prompt_only",
             warnings = warnings.distinct(),
@@ -980,7 +999,7 @@ class LlmClient(
         val requestStartedAt = nowEpochMillis()
         try {
             return withStreamingHttpPost(
-            url = "$baseUrl/chat/completions",
+            url = modelChatCompletionEndpoint(baseUrl),
             headers = authHeaders(apiKey),
             body = json.encodeToString(ChatCompletionRequest.serializer(), request),
         ) { response ->
@@ -1070,7 +1089,7 @@ class LlmClient(
         val requestStartedAt = nowEpochMillis()
         try {
             withStreamingHttpPost(
-            url = "$baseUrl/chat/completions",
+            url = modelChatCompletionEndpoint(baseUrl),
             headers = authHeaders(apiKey),
             body = json.encodeToString(ChatCompletionRequest.serializer(), request),
         ) { response ->

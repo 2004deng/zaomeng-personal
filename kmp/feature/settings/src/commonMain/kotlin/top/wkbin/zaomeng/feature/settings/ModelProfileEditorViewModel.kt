@@ -17,6 +17,7 @@ import top.wkbin.zaomeng.data.api.ModelProfileDto
 import top.wkbin.zaomeng.data.api.ModelCapabilityReportDto
 import top.wkbin.zaomeng.data.api.SaveModelSettingsRequest
 import top.wkbin.zaomeng.data.api.TestModelSettingsRequest
+import top.wkbin.zaomeng.data.api.modelRequestConstraints
 
 data class ModelProfileEditorUiState(
     val loading: Boolean = true,
@@ -50,6 +51,10 @@ data class ModelProfileEditorUiState(
     val completed: Boolean = false,
     val original: EditorSnapshot? = null,
 ) {
+    val requestConstraints get() = modelRequestConstraints(baseUrl, model)
+    val temperatureEditable: Boolean get() = requestConstraints.fixedTemperature == null
+    val displayedTemperature: String get() = requestConstraints.fixedTemperature?.toString() ?: temperature
+
     val isDirty: Boolean
         get() = original?.let {
             profileName != it.profileName || selectedCatalogId != it.selectedCatalogId || provider != it.provider ||
@@ -125,8 +130,12 @@ class ModelProfileEditorViewModel(
     }
     fun updateApiKey(value: String) = update { copy(apiKey = value) }
     fun updateMaxTokens(value: String) = update { copy(maxTokens = value.filter(Char::isDigit).take(5)) }
-    fun updateTemperature(value: String) = update { copy(temperature = value.take(32)) }
-    fun updateReasoningEffort(value: String) = update { copy(reasoningEffort = value) }
+    fun updateTemperature(value: String) = update {
+        if (temperatureEditable) copy(temperature = value.take(32)) else this
+    }
+    fun updateReasoningEffort(value: String) = update {
+        copy(reasoningEffort = normalizedReasoningEffort(provider, baseUrl, model, value))
+    }
     fun updateRequestTimeout(value: String) = update {
         copy(requestTimeoutSeconds = value.filter(Char::isDigit).take(3))
     }
@@ -315,7 +324,8 @@ class ModelProfileEditorViewModel(
     private fun validatedRequest(): SaveModelSettingsRequest? {
         val current = state.value
         val maxTokens = current.maxTokens.toIntOrNull() ?: 0
-        val temperature = current.temperature.trim().takeIf(String::isNotEmpty)?.toDoubleOrNull()
+        val temperature = current.requestConstraints.fixedTemperature
+            ?: current.temperature.trim().takeIf(String::isNotEmpty)?.toDoubleOrNull()
         val requestTimeout = current.requestTimeoutSeconds.toIntOrNull()
         val error = when {
             current.profileName.trim().isBlank() -> "请填写档案名称。"
@@ -430,12 +440,13 @@ fun modelReasoningEfforts(
     if (baseUrl.contains("token.sensenova.cn", ignoreCase = true)) {
         // 日日新开放平台：sensenova-* 用 reasoning_effort 控制思考，DeepSeek/GLM 系用 thinking 对象；
         // glm-5.x 与 deepseek-v4.1-flash 额外支持最强 max 档；kimi-k3 没有可靠的思考档位资料，只提供 auto/off。
-        return when {
+        val efforts = when {
             normalizedModel.startsWith("kimi-") -> listOf("auto", "off")
             normalizedModel.startsWith("glm-5.") || normalizedModel.startsWith("deepseek-v4.1-") ->
                 listOf("auto", "off", "low", "medium", "high", "xhigh", "max")
             else -> listOf("auto", "off", "low", "medium", "high", "xhigh")
         }
+        return if (modelRequestConstraints(baseUrl, model).thinkingRequired) efforts - "off" else efforts
     }
     if (normalizedModel.startsWith("deepseek-v4-")) {
         return if (baseUrl.contains("api.deepseek.com", ignoreCase = true)) {

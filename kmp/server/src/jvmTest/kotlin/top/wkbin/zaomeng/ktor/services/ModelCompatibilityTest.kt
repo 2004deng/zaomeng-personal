@@ -26,6 +26,41 @@ import kotlin.test.assertTrue
 
 class ModelCompatibilityTest {
     @Test
+    fun fullCompletionEndpointsWorkForConnectionAndCapabilityProbes() = runBlocking {
+        withModelServer { fixture ->
+            val endpoint = " ${fixture.baseUrl}/chat/completions/ "
+            val tested = fixture.settings.testModelSettings(
+                "openai-compatible", "gpt-5-local", endpoint, "test-key",
+            )
+            assertTrue(tested.getValue("ok").jsonPrimitive.boolean, tested.toString())
+            val report = fixture.settings.detectModelCapabilities(
+                "openai-compatible", "gpt-5-local", endpoint, "test-key",
+            )
+            assertTrue(report.streamSupported, report.warnings.toString())
+            assertTrue(report.responseFormatSupported, report.warnings.toString())
+        }
+    }
+
+    @Test
+    fun legacyFullCompletionProfilesWorkForNonStreamingAndBothStreamingApis() = runBlocking {
+        withModelServer { fixture ->
+            fixture.save()
+            val saved = requireNotNull(fixture.storage.readModelSettings())
+            fixture.storage.writeModelSettings(saved.copy(
+                profiles = saved.profiles.map { it.copy(baseUrl = fixture.baseUrl + "/chat/completions/") },
+            ))
+
+            val completed = fixture.client.chatCompletion(fixture.messages)
+            assertEquals("{\"ok\":true}", completed.choices.first().message?.content)
+            val callbackText = StringBuilder()
+            fixture.client.chatCompletionStream(fixture.messages, onDelta = { callbackText.append(it) })
+            assertEquals("hello", callbackText.toString())
+            assertEquals("hello", fixture.client.chatCompletionStream(fixture.messages).toList().joinToString(""))
+            assertEquals(3, fixture.requests.size)
+        }
+    }
+
+    @Test
     fun `connection test and both formal streams use saved parameter overrides`() = runBlocking {
         withModelServer { fixture ->
             fixture.save(maxTokens = 6, temperature = 0.25)
@@ -201,6 +236,10 @@ class ModelCompatibilityTest {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/v1/chat/completions") { exchange ->
             exchange.use {
+                if (it.requestURI.path != "/v1/chat/completions") {
+                    it.sendResponseHeaders(404, -1)
+                    return@use
+                }
                 val request = Json.parseToJsonElement(it.requestBody.readBytes().decodeToString()).jsonObject
                 requests += request
                 val rejected = rejectCompletionTokens && "max_completion_tokens" in request

@@ -66,6 +66,149 @@ class ModelProfileParametersTest {
     }
 
     @Test
+    fun `kimi shows and sends fixed temperature for legacy and empty values`() = runTest(dispatcher) {
+        listOf(0.4, null).forEach { storedTemperature ->
+            val repository = RecordingModelSettingsRepository(senseNovaProfile("kimi-k3", storedTemperature))
+            val editor = ModelProfileEditorViewModel(repository, "test")
+            advanceUntilIdle()
+            assertEquals("1.0", editor.state.value.displayedTemperature)
+            assertFalse(editor.state.value.temperatureEditable)
+            assertFalse(editor.state.value.isDirty)
+            editor.updateTemperature("0.2")
+            assertEquals(storedTemperature?.toString().orEmpty(), editor.state.value.temperature)
+            editor.testConnection()
+            advanceUntilIdle()
+            editor.detectCapabilities()
+            advanceUntilIdle()
+            editor.save()
+            advanceUntilIdle()
+            assertEquals(1.0, repository.tested?.temperature)
+            assertEquals(1.0, repository.detected?.temperature)
+            assertEquals(1.0, repository.saved?.temperature)
+        }
+    }
+
+    @Test
+    fun `switching away from kimi restores editable temperature without losing the draft`() = runTest(dispatcher) {
+        val repository = RecordingModelSettingsRepository()
+        val editor = ModelProfileEditorViewModel(repository, "test")
+        advanceUntilIdle()
+        editor.updateTemperature("0.25")
+        editor.updateBaseUrl("https://token.sensenova.cn/v1")
+        editor.updateModel("kimi-k3")
+        assertEquals("1.0", editor.state.value.displayedTemperature)
+        assertFalse(editor.state.value.temperatureEditable)
+        editor.updateModel("sensenova-6.8-flash-lite")
+        assertTrue(editor.state.value.temperatureEditable)
+        assertEquals("0.25", editor.state.value.displayedTemperature)
+        editor.updateTemperature("0.6")
+        editor.testConnection()
+        advanceUntilIdle()
+        assertEquals(0.6, repository.tested?.temperature)
+        editor.updateModel("kimi-k3")
+        editor.updateBaseUrl("https://other.example/v1")
+        assertTrue(editor.state.value.temperatureEditable)
+        assertEquals("0.6", editor.state.value.displayedTemperature)
+        editor.updateTemperature("0.3")
+        editor.save()
+        advanceUntilIdle()
+        assertEquals(0.3, repository.saved?.temperature)
+    }
+
+    @Test
+    fun `glm legacy off and capability recommendation normalize to auto`() = runTest(dispatcher) {
+        val repository = RecordingModelSettingsRepository(senseNovaProfile("glm-5.3", 0.4)).apply {
+            capabilityReport = ModelCapabilityReportDto(ok = true, recommendedReasoningEffort = "off")
+        }
+        val editor = ModelProfileEditorViewModel(repository, "test")
+        advanceUntilIdle()
+        assertEquals("auto", editor.state.value.reasoningEffort)
+        assertTrue(editor.state.value.requestConstraints.thinkingRequired)
+        assertFalse(modelReasoningEfforts("openai-compatible", editor.state.value.baseUrl, "glm-5.3").contains("off"))
+        editor.updateReasoningEffort("off")
+        editor.testConnection()
+        advanceUntilIdle()
+        editor.detectCapabilities()
+        advanceUntilIdle()
+        editor.applyCapabilityRecommendation()
+        assertEquals("auto", editor.state.value.reasoningEffort)
+        editor.save()
+        advanceUntilIdle()
+        assertEquals("auto", repository.tested?.reasoningEffort)
+        assertEquals("auto", repository.detected?.reasoningEffort)
+        assertEquals("auto", repository.saved?.reasoningEffort)
+        editor.updateModel("glm-5.2")
+        editor.updateReasoningEffort("off")
+        assertEquals("off", editor.state.value.reasoningEffort)
+        editor.updateModel("glm-5.3")
+        assertEquals("auto", editor.state.value.reasoningEffort)
+        editor.updateReasoningEffort("max")
+        assertEquals("max", editor.state.value.reasoningEffort)
+    }
+
+    @Test
+    fun `same named models at other providers keep editable temperature and shortcut controls`() = runTest(dispatcher) {
+        listOf("kimi-k3", "glm-5.3").forEach { model ->
+            val repository = RecordingModelSettingsRepository(
+                senseNovaProfile(model, 0.4).copy(baseUrl = "https://other.example/v1"),
+            )
+            val editor = ModelProfileEditorViewModel(repository, "test")
+            advanceUntilIdle()
+            assertTrue(editor.state.value.temperatureEditable)
+            assertEquals("0.4", editor.state.value.displayedTemperature)
+            assertFalse(editor.state.value.requestConstraints.thinkingRequired)
+            editor.updateTemperature("0.2")
+            editor.detectCapabilities()
+            advanceUntilIdle()
+            assertEquals(0.2, repository.detected?.temperature)
+            val settings = SettingsViewModel(repository, object : DiagnosticsRepository {
+                override suspend fun exportDiagnostics(destination: Sink) = 0L
+            })
+            advanceUntilIdle()
+            settings.testConnection()
+            advanceUntilIdle()
+            settings.save()
+            advanceUntilIdle()
+            assertEquals(0.4, repository.tested?.temperature)
+            assertEquals(0.4, repository.saved?.temperature)
+            assertEquals("off", repository.tested?.reasoningEffort)
+            assertEquals("off", repository.saved?.reasoningEffort)
+        }
+    }
+
+    @Test
+    fun `settings shortcuts use the same fixed temperature and required thinking as editor`() = runTest(dispatcher) {
+        listOf(0.4, null).forEach { storedTemperature ->
+            val repository = RecordingModelSettingsRepository(senseNovaProfile("kimi-k3", storedTemperature))
+            val settings = SettingsViewModel(repository, object : DiagnosticsRepository {
+                override suspend fun exportDiagnostics(destination: Sink) = 0L
+            })
+            advanceUntilIdle()
+            settings.testConnection()
+            advanceUntilIdle()
+            settings.save()
+            advanceUntilIdle()
+            assertEquals(1.0, repository.tested?.temperature)
+            assertEquals(1.0, repository.saved?.temperature)
+            settings.updateBaseUrl("https://other.example/v1")
+            settings.testConnection()
+            advanceUntilIdle()
+            assertEquals(storedTemperature, repository.tested?.temperature)
+        }
+        val repository = RecordingModelSettingsRepository(senseNovaProfile("glm-5.3", 0.4))
+        val settings = SettingsViewModel(repository, object : DiagnosticsRepository {
+            override suspend fun exportDiagnostics(destination: Sink) = 0L
+        })
+        advanceUntilIdle()
+        settings.testConnection()
+        advanceUntilIdle()
+        settings.save()
+        advanceUntilIdle()
+        assertEquals("auto", repository.tested?.reasoningEffort)
+        assertEquals("auto", repository.saved?.reasoningEffort)
+    }
+
+    @Test
     fun `failed capability detection does not overwrite unsaved profile settings`() = runTest(dispatcher) {
         val repository = RecordingModelSettingsRepository().apply {
             capabilityReport = ModelCapabilityReportDto(
@@ -175,15 +318,19 @@ class ModelProfileParametersTest {
     }
 }
 
-private class RecordingModelSettingsRepository : ModelSettingsRepository {
-    private val settings = ModelSettingsDto(
-        activeProfileId = "test",
-        profiles = listOf(ModelProfileDto(
-            profileId = "test", name = "Test", provider = "openai", model = "gpt-5",
-            maxTokens = 1024, temperature = 0.4, reasoningEffort = "high",
-            responseFormatMode = "json_object", requestTimeoutSeconds = 120,
-        )),
-    )
+private fun senseNovaProfile(model: String, temperature: Double?) = ModelProfileDto(
+    profileId = "test", name = "Test", provider = "openai-compatible", model = model,
+    baseUrl = "https://token.sensenova.cn/v1", temperature = temperature, reasoningEffort = "off",
+)
+
+private class RecordingModelSettingsRepository(
+    profile: ModelProfileDto = ModelProfileDto(
+        profileId = "test", name = "Test", provider = "openai", model = "gpt-5",
+        maxTokens = 1024, temperature = 0.4, reasoningEffort = "high",
+        responseFormatMode = "json_object", requestTimeoutSeconds = 120,
+    ),
+) : ModelSettingsRepository {
+    private val settings = ModelSettingsDto(activeProfileId = "test", profiles = listOf(profile))
     var saved: SaveModelSettingsRequest? = null
     var tested: TestModelSettingsRequest? = null
     var detected: TestModelSettingsRequest? = null

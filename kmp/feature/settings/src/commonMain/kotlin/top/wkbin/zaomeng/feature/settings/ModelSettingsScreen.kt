@@ -276,7 +276,11 @@ fun ModelProfileEditorScreen(
                             EditorSection("模型推理") {
                                 SelectionRow(
                                     title = "推理强度",
-                                    subtitle = "选项取决于模型接口；没有“关闭”时，服务商不支持关闭推理。",
+                                    subtitle = if (state.requestConstraints.thinkingRequired) {
+                                        "该模型必须启用思考，可选择自动或调整推理强度。"
+                                    } else {
+                                        "选项取决于模型接口；没有“关闭”时，服务商不支持关闭推理。"
+                                    },
                                     value = reasoningEffortLabel(state.reasoningEffort),
                                     onClick = { showReasoningEffortSheet = true },
                                 )
@@ -314,12 +318,17 @@ fun ModelProfileEditorScreen(
                                 onClick = { showResponseFormatSheet = true },
                             )
                             EditorField(
-                                value = state.temperature,
+                                value = state.displayedTemperature,
                                 onValueChange = viewModel::updateTemperature,
-                                label = "采样温度（可选）",
+                                label = if (state.temperatureEditable) "采样温度（可选）" else "采样温度（固定）",
                                 placeholder = "沿用任务默认温度",
-                                supportingText = "留空沿用各任务默认温度；手动值范围 0 到 2，覆盖本档案的模型请求和测试。",
+                                supportingText = if (state.temperatureEditable) {
+                                    "留空沿用各任务默认温度；手动值范围 0 到 2，覆盖本档案的模型请求和测试。"
+                                } else {
+                                    "该模型固定温度为 ${state.displayedTemperature}，保存、连接测试和能力检测均使用此值。"
+                                },
                                 keyboardType = KeyboardType.Decimal,
+                                enabled = state.temperatureEditable,
                             )
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
@@ -328,7 +337,11 @@ fun ModelProfileEditorScreen(
                                     color = COUITheme.colorScheme.labelPrimary,
                                 )
                                 Text(
-                                    "实际请求接口，检测首字时间、SSE 分块、JSON/NDJSON、response_format、关闭推理和 token 参数。",
+                                    if (state.requestConstraints.thinkingRequired) {
+                                        "实际请求接口，检测首字时间、SSE 分块、JSON/NDJSON、response_format 和 token 参数；该模型必须启用思考。"
+                                    } else {
+                                        "实际请求接口，检测首字时间、SSE 分块、JSON/NDJSON、response_format、关闭推理和 token 参数。"
+                                    },
                                     style = COUITheme.textStyles.bodyS,
                                     color = COUITheme.colorScheme.labelSecondary,
                                 )
@@ -937,6 +950,7 @@ private fun EditorField(
     password: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
     trailingIcon: @Composable (() -> Unit)? = null,
+    enabled: Boolean = true,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         TextField(
@@ -944,7 +958,7 @@ private fun EditorField(
             onValueChange = onValueChange,
             modifier = Modifier.fillMaxWidth(),
             label = label,
-            enabled = true,
+            enabled = enabled,
             readOnly = false,
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),

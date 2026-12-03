@@ -25,6 +25,37 @@ class LlmClientRequestTest {
     }
 
     @Test
+    fun `SenseNova Kimi K3 always uses its required temperature`() {
+        val profile = mapOf(
+            "base_url" to "https://token.sensenova.cn/v1/chat/completions",
+            "model" to "kimi-k3",
+        )
+        assertEquals(1.0, LlmClient.resolveRequestTemperature(profile, null))
+        assertEquals(1.0, LlmClient.resolveRequestTemperature(profile, 0.3))
+        assertEquals(1.0, LlmClient.resolveRequestTemperature(profile + ("temperature" to "0.2"), 0.9))
+        assertEquals(
+            0.2,
+            LlmClient.resolveRequestTemperature(
+                profile + mapOf("base_url" to "https://another.example/v1", "temperature" to "0.2"),
+                0.9,
+            ),
+        )
+    }
+
+    @Test
+    fun `SenseNova GLM 5_3 never sends disabled thinking from legacy profiles`() {
+        val profile = mapOf("base_url" to "https://token.sensenova.cn/v1", "model" to "glm-5.3")
+        listOf("off", "auto", "").forEach { effort ->
+            val (thinking, reasoningEffort) = LlmClient.resolveReasoningParams(profile + ("reasoning_effort" to effort))
+            assertEquals("enabled", thinking?.get("type")?.jsonPrimitive?.content)
+            assertEquals(null, reasoningEffort)
+        }
+        val (thinking, effort) = LlmClient.resolveReasoningParams(profile + ("reasoning_effort" to "max"))
+        assertEquals("enabled", thinking?.get("type")?.jsonPrimitive?.content)
+        assertEquals("max", effort)
+    }
+
+    @Test
     fun `configured token limits cap tasks without removing their smaller budgets`() {
         assertEquals(5, LlmClient.resolveRequestMaxTokens(mapOf("max_tokens" to "5"), 128))
         assertEquals(128, LlmClient.resolveRequestMaxTokens(mapOf("max_tokens" to "512"), 128))

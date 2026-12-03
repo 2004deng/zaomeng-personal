@@ -9,6 +9,7 @@ import top.wkbin.zaomeng.data.api.ModelProfileDto
 import top.wkbin.zaomeng.data.api.ModelSettingsDto
 import top.wkbin.zaomeng.data.api.SaveModelSettingsRequest
 import top.wkbin.zaomeng.data.api.TestModelSettingsRequest
+import top.wkbin.zaomeng.data.api.modelRequestConstraints
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -224,6 +225,15 @@ class SettingsViewModel(
     fun updateBaseUrl(value: String) = update { copy(baseUrl = value, selectedCatalogId = "") }
     fun updateApiKey(value: String) = update { copy(apiKey = value) }
 
+    private fun constrainedReasoningEffort(current: SettingsUiState, profile: ModelProfileDto?): String {
+        val effort = profile?.reasoningEffort ?: "off"
+        return if (modelRequestConstraints(current.baseUrl, current.model).thinkingRequired) {
+            normalizedReasoningEffort(current.provider, current.baseUrl, current.model, effort)
+        } else {
+            effort
+        }
+    }
+
     fun save() {
         val current = state.value
         val previousProfile = current.profiles.firstOrNull { it.profileId == current.selectedProfileId }
@@ -253,8 +263,9 @@ class SettingsViewModel(
                     baseUrl = current.baseUrl.trim(),
                     apiKey = current.apiKey.trim(),
                     maxTokens = previousProfile?.maxTokens ?: 0,
-                    temperature = previousProfile?.temperature,
-                    reasoningEffort = previousProfile?.reasoningEffort ?: "off",
+                    temperature = modelRequestConstraints(current.baseUrl, current.model).fixedTemperature
+                        ?: previousProfile?.temperature,
+                    reasoningEffort = constrainedReasoningEffort(current, previousProfile),
                     tokenParameter = previousProfile?.tokenParameter ?: "auto",
                     responseFormatMode = previousProfile?.responseFormatMode ?: "auto",
                     requestTimeoutSeconds = previousProfile?.requestTimeoutSeconds,
@@ -283,8 +294,9 @@ class SettingsViewModel(
                         baseUrl = current.baseUrl.trim(),
                         apiKey = current.apiKey.trim(),
                         maxTokens = previousProfile?.maxTokens ?: 0,
-                        temperature = previousProfile?.temperature,
-                        reasoningEffort = previousProfile?.reasoningEffort ?: "off",
+                        temperature = modelRequestConstraints(current.baseUrl, current.model).fixedTemperature
+                            ?: previousProfile?.temperature,
+                        reasoningEffort = constrainedReasoningEffort(current, previousProfile),
                         tokenParameter = previousProfile?.tokenParameter ?: "auto",
                         responseFormatMode = previousProfile?.responseFormatMode ?: "auto",
                         requestTimeoutSeconds = previousProfile?.requestTimeoutSeconds,

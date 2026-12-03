@@ -79,7 +79,7 @@ class ModelReasoningCapabilitiesTest {
         )
         assertFalse(catalog.models.first { it.id == "sensenova-u1.6-lite" }.chatSupported)
         assertEquals(
-            listOf("auto", "off", "low", "medium", "high", "xhigh", "max"),
+            listOf("auto", "low", "medium", "high", "xhigh", "max"),
             modelReasoningEfforts(catalog.provider, catalog.baseUrl, "glm-5.3"),
         )
         assertEquals(
@@ -93,6 +93,22 @@ class ModelReasoningCapabilitiesTest {
         assertEquals(
             listOf("auto", "off"),
             modelReasoningEfforts(catalog.provider, catalog.baseUrl, "kimi-k3"),
+        )
+    }
+
+    @Test
+    fun requiredThinkingOnlyRemovesOffForExactSenseNovaModel() {
+        listOf(
+            "https://token.sensenova.cn/v1" to "glm-5.2",
+            "https://token.sensenova.cn.evil.example/v1" to "glm-5.3",
+            "https://example.com/token.sensenova.cn/v1" to "glm-5.3",
+        ).forEach { (baseUrl, model) ->
+            assertTrue("off" in modelReasoningEfforts("openai-compatible", baseUrl, model))
+            assertEquals("off", normalizedReasoningEffort("openai-compatible", baseUrl, model, "off"))
+        }
+        assertEquals(
+            "auto",
+            normalizedReasoningEffort("openai-compatible", "https://token.sensenova.cn/v1", "glm-5.3", "off"),
         )
     }
 

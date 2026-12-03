@@ -12,6 +12,7 @@ import top.wkbin.zaomeng.platform.PlatformLog
 import top.wkbin.zaomeng.platform.randomUuid
 import top.wkbin.zaomeng.ktor.models.*
 import top.wkbin.zaomeng.data.api.ModelCapabilityReportDto
+import top.wkbin.zaomeng.data.api.modelRequestConstraints
 import top.wkbin.zaomeng.data.api.DEFAULT_MODEL_REQUEST_TIMEOUT_SECONDS
 import top.wkbin.zaomeng.data.api.MAX_MODEL_REQUEST_TIMEOUT_SECONDS
 import top.wkbin.zaomeng.data.api.AvailableModelsDto
@@ -114,16 +115,17 @@ class SettingsManagementService(
         val previousProfile = profiles.firstOrNull { it.profileId == targetProfileId }
         val timeoutSeconds = resolveRequestTimeout(requestTimeoutSeconds, previousProfile?.requestTimeoutSeconds)
 
+        val constraints = modelRequestConstraints(baseUrl, model)
         // 创建或更新 profile
         val targetProfile = ModelProfile(
             profileId = targetProfileId,
             profileName = profileName.ifBlank { "Default" },
             provider = provider,
             model = model,
-            baseUrl = baseUrl,
+            baseUrl = normalizeModelApiBaseUrl(baseUrl),
             maxTokens = maxTokens,
-            temperature = temperature,
-            reasoningEffort = reasoningEffort,
+            temperature = constraints.fixedTemperature ?: temperature,
+            reasoningEffort = if (constraints.thinkingRequired && reasoningEffort == "off") "auto" else reasoningEffort,
             tokenParameter = tokenParameter,
             responseFormatMode = responseFormatMode,
             requestTimeoutSeconds = timeoutSeconds,
@@ -352,7 +354,7 @@ class SettingsManagementService(
         requireProviderEndpoint(provider, baseUrl)
         val isOllama = provider.trim().equals("ollama", ignoreCase = true)
         val fallback = if (isOllama) "http://127.0.0.1:11434/v1" else "https://api.openai.com/v1"
-        val resolved = baseUrl.trim().ifBlank { fallback }
+        val resolved = normalizeModelApiBaseUrl(baseUrl).ifBlank { fallback }
         if (!isOllama) return resolved
         val trimmed = resolved.trimEnd('/')
         return if (trimmed.endsWith("/v1")) trimmed else "$trimmed/v1"
@@ -404,8 +406,11 @@ class SettingsManagementService(
         put("model", profile?.model.orEmpty())
         put("base_url", profile?.baseUrl.orEmpty())
         put("max_tokens", profile?.maxTokens ?: 0)
-        put("temperature", profile?.temperature?.let(::JsonPrimitive) ?: JsonNull)
-        put("reasoning_effort", profile?.reasoningEffort ?: "off")
+        val constraints = modelRequestConstraints(profile?.baseUrl.orEmpty(), profile?.model.orEmpty())
+        val temperature = constraints.fixedTemperature ?: profile?.temperature
+        val effort = profile?.reasoningEffort ?: "off"
+        put("temperature", temperature?.let(::JsonPrimitive) ?: JsonNull)
+        put("reasoning_effort", if (constraints.thinkingRequired && effort == "off") "auto" else effort)
         put("token_parameter", profile?.tokenParameter ?: "auto")
         put("request_timeout_seconds", resolveRequestTimeout(null, profile?.requestTimeoutSeconds))
         put("response_format_mode", profile?.responseFormatMode ?: "auto")
