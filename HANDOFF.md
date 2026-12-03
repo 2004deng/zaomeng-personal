@@ -1,8 +1,8 @@
 # 会话交接文档（造梦 / zaomeng-personal）
 
-> 生成时间：2026-12-03 06:52（Asia/Shanghai）
+> 生成时间：2026-12-03 10:52（Asia/Shanghai）
 > 仓库：`/root/workspace/zaomeng-personal`
-> 分支：`main`，本地 HEAD：`e856d04`（origin/main 为 `f44899e`，本地领先 1 个提交）
+> 分支：`main`；本轮接手基线：`98679fa`（接手时与本地 origin/main 引用一致）；最新状态见第 10 节。
 > 用途：给新会话接手用。先读本文 + 根目录 `AGENTS.md`（以及 `kmp/server/AGENTS.md`）。
 
 ---
@@ -23,20 +23,13 @@
 
 ## 1. 当前状态摘要
 
-- 上一轮目标（修用户报的 bug）已标记 `complete`，没有新的活动目标。
-- 已推送（origin/main）：`f44899e 修复`（2026-12-03 01:26 +0800），主要包含：
-  - 聊天发送结果核对卡死 / 状态文案问题；
-  - 模型能力探测把 429 等失败误判为“不支持”；
-  - 失败探测会覆盖未保存的模型档案设置；
-  - 能力报告新增 unknown/observed 状态字段；
-  - `docs/agents/` 技能配置、`docs/server-api.md` 同步更新。
-- 本地已提交、尚未推送：`e856d04 提交`（2026-12-03 06:51 +0800），包含本会话的模型接入完善：
-  - 连接测试 `ok=false` 被显示成“连接成功”的修复；
-  - 模型设置英文错误本地化；
-  - 按《日日新各模型接入配置手册》校准日日新模型目录、思考档位和 reasoning 字段。
-- 未提交（2026-12-03 09:55 追加）：7 个文件，按应用内「拉取模型列表」更新日日新目录（详见第 8 节）。
-- 未跟踪：`HANDOFF.md`（本交接文档）。
-- 本会话未执行 `git push`；远端为 `https://github.com/2004deng/zaomeng-personal.git`。
+- 当前 HEAD：`98679fa 模型配置`（2026-12-03 09:58 +0800），与 `origin/main` 同步。已包含：
+  - 早前 `f44899e` 的聊天核对 / 能力探测误判 / docs/agents 修复；
+  - `e856d04` 的连接测试修复与模型设置错误中文化；
+  - 第 8 节的日日新 6 模型目录更新；
+  - 本交接文档首次提交。
+- 未提交（进行中）：4 个对话输出约束文件 + 本次 HANDOFF 更新，详见第 9 节。
+- 本会话未执行 `git push`；HEAD 已与远端同步。
 - 工作区没有 `.jks`、密钥或签名文件改动。
 
 ---
@@ -270,7 +263,7 @@
 | `sensenova-6.8-flash-lite` | 对话 | 保留；思考内容字段 `reasoning` |
 | `sensenova-u1.6-lite` | 图像 | 新增为目录展示项，`chatSupported=false`，选择列表中标注“图像模型，暂不支持对话”，不能被选作对话档案 |
 
-**本次改动（未提交，7 个文件）**
+**本次改动（已提交于 98679fa，7 个文件）**
 
 - `kmp/feature/settings/.../SettingsViewModel.kt`：替换 sensenova 预设目录；`ModelChoice` 增加 `chatSupported` 标记。
 - `kmp/feature/settings/.../ModelSettingsScreen.kt`：图像模型在选择列表中显示说明且不可选中。
@@ -304,4 +297,66 @@
 - `sensenova-u1.6-lite` 只做目录展示；应用当前没有图像生成功能，选中它没有意义，所以选择行被禁用并显示说明。
 - 新模型的具体上下文长度、max_tokens、思考内容字段未拿到官方逐项文档；`sensenova-6.8-flash` 暂按 6.8 同族规则处理，`glm-5.3` 暂按 glm-5.2 规则处理。后续如拿到新版手册，应再校准这些细节。
 - 旧的 `deepseek-v4.1-flash` 相关代码和测试仍保留（通用规则），只是不再作为内置预设展示。
+---
+
+## 9. 最新交接（2026-12-03 10:52）：对话输出约束强化（未提交）
+
+> 本节记录接手时的未提交改动，优先于第 1、6、8 节；本轮审阅和后续优化见第 10 节。
+
+**目标**
+把“旁白/场景提示不应有内心独白”从提示词规则落到运行时，避免模型误填时 UI 仍显示场景内心。
+
+**已完成的改动（4 个文件）**
+- `kmp/server/llm/.../DialogueResponseParser.kt`：最终解析时，若 canonical speaker 是 `旁白`/`场景提示`，强制 `inner_thought = null`。
+- `kmp/server/src/commonMain/.../DialogueStreamService.kt`：`filterDialogueStreamEvents` 流式阶段过滤掉旁白/场景提示的 `inner_thought` 增量。
+- `kmp/server/src/jvmTest/.../DialogueResponseParserTest.kt`：新增 `narration never carries inner thought`。
+- `kmp/server/src/jvmTest/.../DialogueStreamSpeakerFilterTest.kt`：新增 `scene speakers never stream inner thought`；测试 helper 支持 `field`。
+
+**已验证**
+```bash
+./gradlew :server:jvmTest \
+  --tests 'top.wkbin.zaomeng.ktor.services.DialogueResponseParserTest' \
+  --tests 'top.wkbin.zaomeng.ktor.services.DialogueStreamSpeakerFilterTest' \
+  --rerun --no-daemon --stacktrace --console=plain
+# BUILD SUCCESSFUL；测试报告确认新增用例已执行
+
+./gradlew :server:compileAndroidMain --no-daemon --stacktrace --console=plain
+# BUILD SUCCESSFUL in 44s
+```
+`git diff --check` 通过。
+
+**当前未提交文件（5 个）**
+- 上述 4 个对话约束文件；
+- `HANDOFF.md`（本次更新）。
+
+**新会话接手步骤**
+1. `cd /root/workspace/zaomeng-personal && git status --short && git diff`，审阅 4 个对话改动。
+2. 如需提交：用户明确同意后再 commit；不要自行 push。建议提交信息：`强化对话输出约束：旁白不携带内心独白`。
+3. 提交前可再跑一次完整验证：
+   ```bash
+   ./gradlew :server:jvmTest :server:compileAndroidMain --no-daemon --stacktrace --console=plain
+   ```
+   已知全量 `:server:jvmTest` 偶发失败 `ModelRequestTimeoutTest` / `PluginBuilderServiceTest`，单独复跑可通过，不要直接归因本次改动。
+4. 如需更完整的出包验证，再跑 `:app:androidApp:assembleDebug`。
+
+**尚未做 / 可选后续**
+- 临时 NPC 规则与运行时白名单不一致：提示词允许模型命名一个新临时 NPC，但最终解析只接受 `allowed_responders + 旁白/场景提示`，新名字会被过滤。需要决定是改提示词（改为旁白转述）还是扩展白名单。
+- `response_limit` 目前只写在提示词里，解析器没有硬性截断回复条数；如要强约束需在提交前加 cap。
+- `parseSingleSpeakerPlainText` 目前只有测试使用，生产路径未调用；可考虑删除或在非流式路径明确启用。
+- 没有真实设备验证这次场景内心过滤的 UI 表现；建议发一条带 `inner_thought` 的旁白回复做冒烟。
+
+---
+
+## 10. 本轮接续（2026-12-03）：团队审阅与可选优化
+
+> 本节优先于前面各节的历史状态。用户已明确授权先审阅并提交输出约束改动，然后继续第 9 节优化；未授权推送。
+
+### 第一批：旁白与场景提示内心约束
+
+- 团队按规范与需求两条线独立审阅。需求轴通过；规范轴发现装饰名在流式与最终解析之间不一致，已修复。
+- 新增 `DialogueSpeakerContract.kt`，两条路径共用去括号、标点、空白及大小写的名称规范化；场景发言共用内心过滤判定，流式场景 role 统一为 `scene`。
+- 测试补齐两种场景 speaker、装饰名、正文保留及角色内心保留；同步 `docs/server-api.md` 的行为说明。
+- 已通过：解析器、流式过滤和流式增量投影定向 JVM 回归，以及 `:server:compileAndroidMain`（1m 2s）。
+- 完整 `:server:jvmTest` 执行 347 项，1 失败、1 跳过：`PluginBuilderServiceTest` 复现交接中已有的 `UncaughtExceptionsBeforeTest`。报告内抑制异常来自读心测试的派生后台 worker 在临时目录删除后写回 receipt，不是旁白断言失败。该失败类单独 7 项复跑通过；未修改相关生产逻辑。
+- 后续：统一临时 NPC 提示规则、加入回复条数硬上限、移除未使用的纯文本解析入口，再统一回归。真实设备 UI 冒烟尚未执行。
 

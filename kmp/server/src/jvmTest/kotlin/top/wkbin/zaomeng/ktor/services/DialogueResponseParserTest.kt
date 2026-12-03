@@ -184,7 +184,7 @@ class DialogueResponseParserTest {
 
     @Test
     fun `decorated speaker names are canonicalized`() {
-        listOf("潘金莲（掩唇）", "潘金莲：", "潘金莲，").forEach { speaker ->
+        listOf("潘金莲（掩唇）", "潘金莲：", "潘金莲，", "潘 金 莲").forEach { speaker ->
             val parsed = DialogueResponseParser.parse(
                 """{"speaker":"$speaker","message":"公子请讲。"}""",
                 allowedSpeakers = listOf("潘金莲"),
@@ -213,5 +213,31 @@ class DialogueResponseParserTest {
         )
 
         assertEquals("潘金莲", parsed.single().speaker)
+    }
+
+    @Test
+    fun `scene speakers never carry inner thought after canonicalization`() {
+        listOf("旁白", "旁白（场面）", "场景提示", "场景提示：").forEach { speaker ->
+            val parsed = DialogueResponseParser.parse(
+                """{"speaker":"$speaker","message":"帘外风起。","inner_thought":"不属于场景"}""",
+                allowedSpeakers = listOf("旁白", "场景提示"),
+            )
+
+            assertNull(parsed.single().innerThought, "speaker: $speaker")
+            assertEquals("帘外风起。", parsed.single().message)
+        }
+    }
+
+    @Test
+    fun `character inner thought survives beside narration`() {
+        val parsed = DialogueResponseParser.parse(
+            """{"speaker":"旁白","message":"帘外风起。","inner_thought":"不属于旁白"}
+                |{"speaker":"潘金莲","message":"公子请讲。","inner_thought":"他为何这样问"}
+            """.trimMargin(),
+            allowedSpeakers = listOf("旁白", "潘金莲"),
+        )
+
+        assertNull(parsed.first().innerThought)
+        assertEquals("他为何这样问", parsed.last().innerThought)
     }
 }

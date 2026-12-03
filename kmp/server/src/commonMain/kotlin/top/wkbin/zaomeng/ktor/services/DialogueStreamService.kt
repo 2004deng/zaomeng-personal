@@ -503,10 +503,11 @@ internal fun filterDialogueStreamEvents(
     forbiddenSpeakers: List<String>,
     includeInnerThoughts: Boolean = true,
 ): List<StreamEvent> {
-    val allowedByNormalized = allowedSpeakers
-        .map(String::trim)
-        .filter(String::isNotEmpty)
-        .associateBy(::normalizeDialogueSpeaker)
+    val allowedByNormalized = buildMap {
+        allowedSpeakers.map(String::trim).filter(String::isNotEmpty).forEach { speaker ->
+            putIfAbsent(normalizeDialogueSpeaker(speaker), speaker)
+        }
+    }
     val forbidden = forbiddenSpeakers
         .map(::normalizeDialogueSpeaker)
         .filter(String::isNotEmpty)
@@ -517,9 +518,10 @@ internal fun filterDialogueStreamEvents(
         val normalized = normalizeDialogueSpeaker(event.speaker)
         if (normalized.isEmpty() || normalized in forbidden) return@mapNotNull null
         val canonical = allowedByNormalized[normalized] ?: return@mapNotNull null
-        if (event.speaker == canonical) event else event.copy(speaker = canonical)
+        // 旁白/场景提示没有内心独白；模型误填时过滤掉，避免 UI 出现不属于角色的内心。
+        val sceneSpeaker = isDialogueSceneSpeaker(canonical)
+        if (event.field == INNER_THOUGHT_KEY && sceneSpeaker) return@mapNotNull null
+        val role = if (sceneSpeaker) "scene" else event.role
+        if (event.speaker == canonical && event.role == role) event else event.copy(speaker = canonical, role = role)
     }
 }
-
-private fun normalizeDialogueSpeaker(value: String): String =
-    value.filterNot(Char::isWhitespace).lowercase()

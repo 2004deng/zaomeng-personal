@@ -450,7 +450,7 @@ SillyTavern 聊天迁移使用 UTF-8 JSONL，导入上限 8 MB、20,000 条文�
 - `message_kind` 允许 `dialogue`、`narration`、`plot`、`fourth_wall`。`fourth_wall` 表示作者从故事之外直接向角色下指令，角色可以回应、质疑、谈判、抵抗或拒绝。
 - `pacing` 控制本轮回复节奏：`brief` 使用约 0.5 倍输出预算并要求每人一两句话，`normal` 保持默认节奏，`detailed` 使用约 1.5 倍预算（不超过服务端上限）并展开动作与环境；未知值按 `normal` 处理。
 - `speaker_override` 默认为空；内置“帮我回”等可信流程可传入已蒸馏人物名，使本轮输入以该人物身份进入提示词和 transcript，服务端会拒绝未知人物名。
-- 有效读心：`include_inner_thoughts` 为 `true`，或会话已开启读心增强器（插件 `com.zaomeng.inner-thoughts` 的增强器 `inner-thoughts`，开关接口见 [§10.4](#104-会话内插件动作)），任一成立即开启。开启时新生成的回复可带 `inner_thought`；关闭时模型即使多写了 `inner_thought`，新生成的 transcript 条目和 operation 回执结果也不保存该字段。
+- 有效读心：`include_inner_thoughts` 为 `true`，或会话已开启读心增强器（插件 `com.zaomeng.inner-thoughts` 的增强器 `inner-thoughts`，开关接口见 [§10.4](#104-会话内插件动作)），任一成立即开启。开启时新生成的角色回复可带 `inner_thought`；关闭时模型即使多写了 `inner_thought`，新生成的 transcript 条目和 operation 回执结果也不保存该字段。旁白和场景提示始终不保留 `inner_thought`，正文不受影响。
 - `include_model_reasoning` 仅流式服务使用；非流式路由当前不会向业务服务传递该字段。
 - `include_transcript=false` 时返回轻量会话（不含完整 transcript，但含 `transcript_count` 和 `revision`）；为 `true` 时返回带完整 transcript 的会话。
 - 相同 `operation_id` 和相同请求内容会复用已提交结果，不再次调用模型；相同 ID 对应不同请求指纹时返回 `409 OPERATION_ID_CONFLICT`。生成期间历史版本变化导致提交冲突时返回 `409 SESSION_REVISION_CONFLICT`。
@@ -487,7 +487,7 @@ data: {"index":0,"speaker":"林黛玉","role":"character","field":"message","tex
 - `replayed=true` 表示本次没有重新生成，而是返回已提交 operation 的结果。
 - `base_revision` 是生成前历史版本，`committed_revision` 是本 operation 提交后的版本。客户端快速合并前应校验本地基线；不一致时重新读取当前 header 和 tail。
 
-读心按 [§4.3](#43-非流式回复) 的有效读心判定。关闭时，首次生成和格式重试都不发送 `field=inner_thought` 的 `delta`，新生成的 `appended_transcript` 和 operation 回执结果也不含模型多写的 `inner_thought`。重放（`replayed=true`）、COMMITTING 恢复和 [§4.5](#45-operation-状态查询) 查询沿用回执中保存的结果，不按当前读心开关重新过滤；修复前保存的旧回执仍可能带出 `inner_thought`。
+读心按 [§4.3](#43-非流式回复) 的有效读心判定。关闭时，首次生成和格式重试都不发送 `field=inner_thought` 的 `delta`，新生成的 `appended_transcript` 和 operation 回执结果也不含模型多写的 `inner_thought`。旁白和场景提示即使在读心开启时，也不发送内心增量或保存内心字段；其 `message` 增量正常发送。重放（`replayed=true`）、COMMITTING 恢复和 [§4.5](#45-operation-状态查询) 查询沿用回执中保存的结果，不按当前读心开关重新过滤；修复前保存的旧回执仍可能带出 `inner_thought`。
 
 流式和普通对话会在本轮第一条回复的 transcript 项记录可选的 `world_book_matches`。每项含 `title`、`excerpt`、`status`（`injected`）、`keywords`（常驻或指令触发的条目为空）、`source`（`character_book` 或 `world_book`），可另带 `trigger_probability`、`recursion_depth`、`position`、`insertion_order` 和 `forced_activation`。管理条目也会返回已识别的 `position`。这里只列出实际进入该轮上下文的世界书条目。
 

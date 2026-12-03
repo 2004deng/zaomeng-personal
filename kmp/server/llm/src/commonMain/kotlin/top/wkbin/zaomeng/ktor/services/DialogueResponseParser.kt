@@ -23,10 +23,6 @@ object DialogueResponseParser {
 
     private val forbiddenFixed = setOf("user", "你", "模型推理", "system", "assistant")
 
-    /** 模型给 speaker 加括号注释（如「祥子（车夫）」）或标点时，先去掉装饰再比对。 */
-    private val speakerDecoration = Regex("[（(\\[【].*?[）)\\]】]")
-    private const val SPEAKER_TRIM_CHARS = "　 \t·:：,，.。!！?？;；、\"'“”‘’*_-—"
-
     /**
      * 解析 LLM 回复文本为对话响应列表。
      *
@@ -46,7 +42,7 @@ object DialogueResponseParser {
         val allowed = allowedSpeakers.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         val aliasMap = buildSpeakerAliasMap(allowed)
         val forbidden = (forbiddenFixed + forbiddenSpeakers)
-            .map { normalizeSpeakerKey(it) }
+            .map { normalizeDialogueSpeaker(it) }
             .filter { it.isNotEmpty() }
             .toSet()
         val clean = mutableListOf<DialogueResponse>()
@@ -55,11 +51,16 @@ object DialogueResponseParser {
             val rawSpeaker = element["speaker"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val message = element["message"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             if (rawSpeaker.isEmpty() || message.isEmpty()) continue
-            if (normalizeSpeakerKey(rawSpeaker) in forbidden) continue
+            if (normalizeDialogueSpeaker(rawSpeaker) in forbidden) continue
             val canonical = canonicalSpeaker(rawSpeaker, allowed, aliasMap) ?: continue
-            if (normalizeSpeakerKey(canonical) in forbidden) continue
-            val innerThought = element["inner_thought"]?.jsonPrimitive?.contentOrNull?.trim()
-                ?.let(InnerThoughtLimit::truncate)?.ifEmpty { null }
+            if (normalizeDialogueSpeaker(canonical) in forbidden) continue
+            // 内心独白只属于角色；旁白/场景提示即使模型误填也不保留。
+            val innerThought = if (isDialogueSceneSpeaker(canonical)) {
+                null
+            } else {
+                element["inner_thought"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?.let(InnerThoughtLimit::truncate)?.ifEmpty { null }
+            }
             clean.add(
                 DialogueResponse(
                     speaker = canonical,
@@ -315,20 +316,13 @@ object DialogueResponseParser {
         aliasMap: Map<String, String>,
     ): String? {
         if (speaker in allowed) return speaker
-        return aliasMap[normalizeSpeakerKey(speaker)]
-    }
-
-    /** 归一化 speaker：去括号装饰、去首尾标点、合并空白、忽略大小写。 */
-    private fun normalizeSpeakerKey(name: String): String {
-        val withoutDecoration = speakerDecoration.replace(name, "")
-        val trimmed = withoutDecoration.trim { it in SPEAKER_TRIM_CHARS }
-        return trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ").lowercase()
+        return aliasMap[normalizeDialogueSpeaker(speaker)]
     }
 
     private fun buildSpeakerAliasMap(allowed: Set<String>): Map<String, String> {
         val aliasMap = mutableMapOf<String, String>()
         for (name in allowed) {
-            val key = normalizeSpeakerKey(name)
+            val key = normalizeDialogueSpeaker(name)
             if (key.isNotEmpty()) aliasMap.putIfAbsent(key, name)
         }
         return aliasMap
