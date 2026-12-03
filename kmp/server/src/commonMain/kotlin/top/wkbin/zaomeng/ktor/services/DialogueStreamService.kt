@@ -291,8 +291,7 @@ class DialogueStreamService(
         val promptChars = conversationHistory.sumOf { it.content?.length ?: 0 }
 
         // 4. 计算 max_tokens（对齐 Python：推理模型 reasoning_content 计入预算，默认至少 8192）
-        val responseLimit = ((payload["host_action"] as? Map<*, *>)?.mapKeys { it.key.toString() }
-            ?.get("response_limit_hint") as? Number)?.toInt() ?: 0
+        val responseLimit = dialogueResponseLimit(payload)
         val maxTokens = DialogueService.resolveDialogueMaxTokens(
             responseLimitHint = responseLimit,
             reasoningEffort = modelSettings["reasoning_effort"] as? String ?: "auto",
@@ -312,6 +311,7 @@ class DialogueStreamService(
 
         // 5. 创建流式解析器（密钥由 LlmClient 从活动模型配置与 Keystore 解析，无需在此获取）
         val parser = DialogueStreamParser(chunkSize = 24)
+        val responseLimiter = DialogueStreamResponseLimit(responseLimit)
         val modelStartedAt = nowEpochMillis()
         var firstContentAt: Long? = null
 
@@ -351,6 +351,7 @@ class DialogueStreamService(
                     )
                 }
                 filterDialogueStreamEvents(parser.feed(contentDelta), participants, forbidden, innerThoughtsEnabled)
+                    .let(responseLimiter::filter)
                     .forEach { emit(it) }
             }
             val firstModelCompletedAt = nowEpochMillis()
@@ -362,7 +363,7 @@ class DialogueStreamService(
             // 此处不做单角色纯文本兜底：那会静默丢掉 speaker，让错误数据进入 transcript。
             var responses: List<DialogueResponse>
             try {
-                responses = DialogueResponseParser.parse(full, participants, forbidden)
+                responses = DialogueResponseParser.parse(full, participants, forbidden, responseLimit = responseLimit)
             } catch (e: IllegalArgumentException) {
                 // 解析失败不再退化成“单角色纯文本”：那种兜底会把多角色回合压成一条无名回复，
                 // 说话人被丢弃、后续回合的上下文也随之错乱。统一走一次重试，仍失败则向外抛错。
@@ -388,6 +389,7 @@ class DialogueStreamService(
                     ),
                 )
                 val retryParser = DialogueStreamParser(chunkSize = 24)
+                val retryLimiter = DialogueStreamResponseLimit(responseLimit)
                 onPromptPreview?.invoke(dialoguePromptPreview(turnId, 2, retryHistory, dialogue.extractWorldBookMatches(payload)))
                 val retryStartedAt = nowEpochMillis()
                 var retryFirstContentAt: Long? = null
@@ -425,7 +427,7 @@ class DialogueStreamService(
                         participants,
                         forbidden,
                         innerThoughtsEnabled,
-                    ).forEach { emit(it) }
+                    ).let(retryLimiter::filter).forEach { emit(it) }
                 }
                 val retryFull = retryParser.fullContent().trim()
                 PlatformLog.d(
@@ -434,7 +436,7 @@ class DialogueStreamService(
                         "(ttft_ms=${retryFirstContentAt?.minus(retryStartedAt) ?: -1}): ${retryFull.take(200)}",
                 )
                 responses = try {
-                    DialogueResponseParser.parse(retryFull, participants, forbidden)
+                    DialogueResponseParser.parse(retryFull, participants, forbidden, responseLimit = responseLimit)
                 } catch (retryError: IllegalArgumentException) {
                     PlatformLog.e(
                         TAG,

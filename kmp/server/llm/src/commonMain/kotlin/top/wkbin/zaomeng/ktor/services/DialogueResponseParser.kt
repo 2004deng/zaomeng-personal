@@ -29,13 +29,16 @@ object DialogueResponseParser {
      * @param content LLM 返回的原始文本
      * @param allowedSpeakers 允许的发言者（通常为参与者 + ["旁白", "场景提示"]）
      * @param forbiddenSpeakers 禁止的发言者（通常为受控角色与用户身份）
-     * @throws IllegalArgumentException 无有效回复或格式错误
+     * @param responseLimit 返回的最大响应数，必须大于 0
+     * @throws IllegalArgumentException 无有效回复、格式错误或 responseLimit 非正数
      */
     fun parse(
         content: String,
         allowedSpeakers: List<String>,
         forbiddenSpeakers: List<String> = emptyList(),
+        responseLimit: Int = Int.MAX_VALUE,
     ): List<DialogueResponse> {
+        require(responseLimit > 0) { "responseLimit must be positive." }
         val text = content.trim()
         if (text.isEmpty()) throw IllegalArgumentException("Model returned an empty reply.")
         val items = loadResponseItems(text)
@@ -75,38 +78,7 @@ object DialogueResponseParser {
         // Each object is already a complete response. Some models emit several alternative
         // continuations for the same speaker; keep the first one instead of joining them into
         // an oversized message after streaming has shown several temporary bubbles.
-        return dropConsecutiveSpeakerRepeats(clean)
-    }
-
-    /**
-     * 保守兼容未按 JSON 契约输出的模型：只有唯一一个合法角色时，才能把纯文本归属给该角色。
-     * 多人场景、代码围栏、推理标签或疑似 JSON 一律不猜测，交回调用方重试。
-     */
-    fun parseSingleSpeakerPlainText(
-        content: String,
-        allowedSpeakers: List<String>,
-        forbiddenSpeakers: List<String> = emptyList(),
-    ): List<DialogueResponse>? {
-        val text = content.trim()
-        if (
-            text.isEmpty() || text.length > 12_000 ||
-            text.contains("```") || text.contains("<think", ignoreCase = true) ||
-            text.contains('[') || text.contains('{') ||
-            text.contains("\"speaker\"") || text.contains("\"message\"")
-        ) {
-            return null
-        }
-        val forbidden = (forbiddenFixed + forbiddenSpeakers)
-            .mapNotNull { it.trim().lowercase().ifEmpty { null } }
-            .toSet()
-        val eligible = allowedSpeakers
-            .map(String::trim)
-            .filter(String::isNotEmpty)
-            .filterNot { it in setOf("旁白", "场景提示") }
-            .filterNot { it.lowercase() in forbidden }
-            .distinct()
-        if (eligible.size != 1) return null
-        return listOf(DialogueResponse(speaker = eligible.single(), message = text))
+        return dropConsecutiveSpeakerRepeats(clean).take(responseLimit)
     }
 
     private fun dropConsecutiveSpeakerRepeats(responses: List<DialogueResponse>): List<DialogueResponse> {

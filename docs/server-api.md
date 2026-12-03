@@ -448,12 +448,15 @@ SillyTavern 聊天迁移使用 UTF-8 JSONL，导入上限 8 MB、20,000 条文�
 
 - `message` 必填。
 - `message_kind` 允许 `dialogue`、`narration`、`plot`、`fourth_wall`。`fourth_wall` 表示作者从故事之外直接向角色下指令，角色可以回应、质疑、谈判、抵抗或拒绝。
+- 新生成回复按本轮 payload 的 `response_limit_hint` 执行硬上限：`dialogue`、`narration` 默认最多 2 条，`plot`、`fourth_wall` 默认最多 3 条。若本轮有效 @人物数为 N，上限至少为 N（`plot` 至少为 N+1）。旁白和场景提示各按一条回复计数，不额外豁免。
+- 服务端先规范化 speaker、过滤空白正文及未知/禁止发言者，再去掉连续同一 canonical speaker 的备选回复，最后取上限内的有效对象。被过滤对象不占名额；正文和角色内心去掉首尾空白，保留内部空白。模型输出主协议为 NDJSON，兼容旧 JSON 数组和 `responses` 包装对象；不启用纯文本兜底。
+- 本轮人物发言以 `input.allowed_responders` 为白名单。未登记临时 NPC 只能由旁白或场景提示转述，不以新名字单独回复；插件已登记、列入参与者且位于本轮白名单中的 NPC 仍可发言。
 - `pacing` 控制本轮回复节奏：`brief` 使用约 0.5 倍输出预算并要求每人一两句话，`normal` 保持默认节奏，`detailed` 使用约 1.5 倍预算（不超过服务端上限）并展开动作与环境；未知值按 `normal` 处理。
 - `speaker_override` 默认为空；内置“帮我回”等可信流程可传入已蒸馏人物名，使本轮输入以该人物身份进入提示词和 transcript，服务端会拒绝未知人物名。
 - 有效读心：`include_inner_thoughts` 为 `true`，或会话已开启读心增强器（插件 `com.zaomeng.inner-thoughts` 的增强器 `inner-thoughts`，开关接口见 [§10.4](#104-会话内插件动作)），任一成立即开启。开启时新生成的角色回复可带 `inner_thought`；关闭时模型即使多写了 `inner_thought`，新生成的 transcript 条目和 operation 回执结果也不保存该字段。旁白和场景提示始终不保留 `inner_thought`，正文不受影响。
 - `include_model_reasoning` 仅流式服务使用；非流式路由当前不会向业务服务传递该字段。
 - `include_transcript=false` 时返回轻量会话（不含完整 transcript，但含 `transcript_count` 和 `revision`）；为 `true` 时返回带完整 transcript 的会话。
-- 相同 `operation_id` 和相同请求内容会复用已提交结果，不再次调用模型；相同 ID 对应不同请求指纹时返回 `409 OPERATION_ID_CONFLICT`。生成期间历史版本变化导致提交冲突时返回 `409 SESSION_REVISION_CONFLICT`。
+- 相同 `operation_id` 和相同请求内容会复用已提交结果，不再次调用模型；相同 ID 对应不同请求指纹时返回 `409 OPERATION_ID_CONFLICT`。生成期间历史版本变化导致提交冲突时返回 `409 SESSION_REVISION_CONFLICT`。`COMMITTING` 恢复、`COMPLETED` 重放和 operation 查询沿用原回执的响应列表，不按新增上限重新截断旧结果。
 
 ### 4.4 流式回复（SSE）
 
@@ -493,7 +496,7 @@ data: {"index":0,"speaker":"林黛玉","role":"character","field":"message","tex
 
 preflight 阶段的冲突在 SSE 开始前返回 HTTP `409`，响应体包含 `code`、`message`、`retryable`。主要错误码包括 `OPERATION_ID_CONFLICT`、`OPERATION_IN_PROGRESS` 和 `SESSION_REVISION_CONFLICT`。
 
-服务端从模型响应体到 SSE 增量转发；模型侧主协议是每行一个完整对象的 NDJSON，但 HTTP 调用方只需要消费上述 SSE，不直接解析模型 NDJSON。
+服务端从模型响应体到 SSE 增量转发；模型侧主协议是每行一个完整对象的 NDJSON，但 HTTP 调用方只需要消费上述 SSE，不直接解析模型 NDJSON。首次生成与格式重试各有独立的回复计数器，使用 [§4.3](#43-非流式回复) 同一上限及过滤顺序；重试前的 `reset` 要求客户端丢弃旧增量。`index` 是原始对象位置，过滤后可能有缺口，不代表已占用的回复数。达到上限后，已接受对象后续的 `message`/`inner_thought` 分块仍正常发送，新对象被过滤；旁白和场景提示的 role 统一为 `scene`。正文首个非空白字符无需等待 JSON 闭合即可发送；潜在尾随空白暂留，后续有正文时作为内部空白发送，使字段增量拼接结果与最终解析一致。
 
 ### 4.5 operation 状态查询
 
@@ -607,7 +610,7 @@ Android 客户端在请求前按会话保存已尝试发送的输入、原请求
 | PUT | `/api/web/runs/{run_id}/dialogue/sessions/{session_id}/scene-card` | `SwitchDialogueSceneRequest` | `200` 更新后的会话 |
 | POST | `/api/web/runs/{run_id}/dialogue/sessions/{session_id}/scene-card/recommend` | 无 | `200` 推荐场景卡 |
 
-修正最新回合（`correct-latest`）不会修改原会话：服务端在目标回合之前创建 `kind=consistency_correction` 的修正分支，沿用该回合的用户输入重新生成回复，并返回新分支会话。分支 `branch_origin` 包含 `session_id`、`turn_id`、`kind`，同时保留 `source_session_id`、`source_turn_id`、`fork_type` 兼容字段。
+修正最新回合（`correct-latest`）不会修改原会话：服务端在目标回合之前创建 `kind=consistency_correction` 的修正分支，沿用该回合的用户输入重新生成回复，并返回新分支会话。分支 `branch_origin` 包含 `session_id`、`turn_id`、`kind`，同时保留 `source_session_id`、`source_turn_id`、`fork_type` 兼容字段。新生成的修正回复使用重建 payload 的本轮 `allowed_responders`（含当前禁言和受控角色限制），并执行同一有效响应硬上限；未知/禁止发言者、空白正文、连续同一人备选项不占名额，旁白/场景提示仍计数。分支复制的旧历史条目保持原样。
 
 修正沿用源会话的读心增强器状态，该端点没有 `include_inner_thoughts` 请求参数。读心关闭时，交给模型的历史条目和修正上下文中的 `original_responses` 都去掉 `inner_thought`，新生成的修正回复也不保存该字段；开启时按读心规则生成并保留模型返回的该字段。目标回合之前从源会话复制到分支的条目保持原样。
 

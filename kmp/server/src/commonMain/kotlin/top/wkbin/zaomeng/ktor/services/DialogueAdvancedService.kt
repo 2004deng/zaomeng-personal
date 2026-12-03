@@ -565,8 +565,6 @@ class DialogueAdvancedService(
         if (lastRoleIndex < 0) throw IllegalArgumentException("当前会话还没有可修正的回复")
         val target = transcript[lastRoleIndex]
         val targetTurnId = target["turn_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val participants = (session["participants"]?.jsonArray ?: JsonArray(emptyList()))
-            .mapNotNull { it.jsonPrimitive.contentOrNull }.filter(String::isNotBlank)
         val client = requireNotNull(llm) { "LLM 客户端未配置" }
         val loader = requireNotNull(prompts) { "提示词加载器未配置" }
         // 修正版沿用源会话的读心开关：关闭时修正上下文与修正结果都不带内心。
@@ -657,8 +655,7 @@ class DialogueAdvancedService(
         ).toMutableMap()
         payload["correction_context"] = correctionContext.mapValues { (_, value) -> jsonValueToAny(value) }
         val messages = promptBuilder.buildDialogueLlmMessages(payload = payload, retryOnEmpty = true)
-        val responseLimit = ((payload["host_action"] as? Map<*, *>)?.mapKeys { it.key.toString() }
-            ?.get("response_limit_hint") as? Number)?.toInt() ?: 2
+        val responseLimit = dialogueResponseLimit(payload)
         val maxTokens = DialogueService.resolveDialogueMaxTokens(
             responseLimitHint = responseLimit,
             reasoningEffort = storage.loadModelSettings()["reasoning_effort"] as? String ?: "auto",
@@ -672,16 +669,21 @@ class DialogueAdvancedService(
             requireJsonObject = false,
         ).choices.firstOrNull()?.message?.content?.trim().orEmpty()
         if (corrected.isBlank()) throw IllegalStateException("修正结果为空")
+        val input = payload["input"] as? Map<*, *> ?: emptyMap<Any?, Any?>()
+        val allowedResponders = (input["allowed_responders"] as? List<*>)
+            .orEmpty().mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotBlank) }
         val forbidden = listOf(
-            session["controlled_character"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            input["controlled_character"]?.toString().orEmpty(),
+            input["speaker"]?.toString().orEmpty(),
             "User",
             "我",
         ).filter(String::isNotBlank)
         // 读心关闭时模型仍可能输出 inner_thought：分支 transcript、提交结果与派生任务都不保留。
         val correctedResponses = DialogueResponseParser.parse(
             content = corrected,
-            allowedSpeakers = participants + listOf("旁白", "场景提示"),
+            allowedSpeakers = allowedResponders + listOf("旁白", "场景提示"),
             forbiddenSpeakers = forbidden,
+            responseLimit = responseLimit,
         ).stripInnerThoughtsUnless(includeInnerThoughts)
         if (correctedResponses.isEmpty()) throw IllegalStateException("修正结果为空")
 

@@ -2,6 +2,7 @@ package top.wkbin.zaomeng.ktor.services
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -76,35 +77,91 @@ class DialogueResponseParserTest {
     }
 
     @Test
-    fun `plain text is assigned when exactly one character can reply`() {
-        val parsed = DialogueResponseParser.parseSingleSpeakerPlainText(
-            "（掩唇一笑）公子这话问得好生直白。",
-            allowedSpeakers = listOf("潘金莲", "旁白", "场景提示"),
-            forbiddenSpeakers = listOf("沈砚舟"),
+    fun `response limit applies to ndjson arrays and responses wrappers`() {
+        val objects = listOf(
+            """{"speaker":"潘金莲","message":"第一句。"}""",
+            """{"speaker":"李斌","message":"第二句。"}""",
+            """{"speaker":"林七夜","message":"第三句。"}""",
         )
+        val inputs = listOf(
+            objects.joinToString("\n"),
+            objects.joinToString(prefix = "[", postfix = "]", separator = ","),
+            objects.joinToString(prefix = "{\"responses\":[", postfix = "]}", separator = ","),
+        )
+        val allowed = listOf("潘金莲", "李斌", "林七夜")
 
-        assertEquals("潘金莲", parsed?.single()?.speaker)
-        assertEquals("（掩唇一笑）公子这话问得好生直白。", parsed?.single()?.message)
+        inputs.forEach { content ->
+            assertEquals(
+                listOf("潘金莲"),
+                DialogueResponseParser.parse(content, allowed, responseLimit = 1).map { it.speaker },
+            )
+            assertEquals(
+                listOf("潘金莲", "李斌"),
+                DialogueResponseParser.parse(content, allowed, responseLimit = 2).map { it.speaker },
+            )
+        }
     }
 
     @Test
-    fun `plain text is not guessed in a multi character scene`() {
-        val parsed = DialogueResponseParser.parseSingleSpeakerPlainText(
-            "有人接过了话。",
-            allowedSpeakers = listOf("林七夜", "沈青竹", "旁白"),
+    fun `invalid and forbidden responses do not consume response limit`() {
+        val parsed = DialogueResponseParser.parse(
+            """[
+                {"speaker":"不在白名单","message":"过滤掉"},
+                {"speaker":"李斌","message":"禁止发言"},
+                {"speaker":"潘金莲","message":"   "},
+                {"speaker":"潘金莲","message":"有效回复"}
+            ]""",
+            allowedSpeakers = listOf("潘金莲", "李斌"),
+            forbiddenSpeakers = listOf("李斌"),
+            responseLimit = 1,
         )
 
-        assertNull(parsed)
+        assertEquals(listOf("潘金莲"), parsed.map { it.speaker })
+        assertEquals("有效回复", parsed.single().message)
     }
 
     @Test
-    fun `json shaped output never uses plain text fallback`() {
-        val parsed = DialogueResponseParser.parseSingleSpeakerPlainText(
-            "[{\"speaker\":\"潘金莲\",\"message\":\"未完成\"}",
-            allowedSpeakers = listOf("潘金莲"),
+    fun `canonical consecutive duplicates are removed before applying response limit`() {
+        val parsed = DialogueResponseParser.parse(
+            """[
+                {"speaker":"潘金莲","message":"第一句"},
+                {"speaker":"潘 金 莲","message":"重复备选"},
+                {"speaker":"李斌","message":"接话"}
+            ]""",
+            allowedSpeakers = listOf("潘金莲", "李斌"),
+            responseLimit = 2,
         )
 
-        assertNull(parsed)
+        assertEquals(listOf("潘金莲", "李斌"), parsed.map { it.speaker })
+        assertEquals(listOf("第一句", "接话"), parsed.map { it.message })
+    }
+
+    @Test
+    fun `non positive response limit is rejected`() {
+        listOf(0, -1).forEach { limit ->
+            assertFailsWith<IllegalArgumentException>("responseLimit=$limit") {
+                DialogueResponseParser.parse(
+                    """{"speaker":"潘金莲","message":"回复"}""",
+                    allowedSpeakers = listOf("潘金莲"),
+                    responseLimit = limit,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `plain text and malformed json are rejected by production parser`() {
+        listOf(
+            "这是一段没有结构化回复对象的纯文本。",
+            """{"speaker":"潘金莲","message":"未闭合""",
+        ).forEach { content ->
+            assertFailsWith<IllegalArgumentException>("content: $content") {
+                DialogueResponseParser.parse(
+                    content,
+                    allowedSpeakers = listOf("潘金莲"),
+                )
+            }
+        }
     }
 
     @Test

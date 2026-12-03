@@ -123,7 +123,9 @@ class DialogueStreamParser(
             val messageMatch = messagePattern.find(raw, objStart)?.takeIf { it.range.first < objEnd }
             if (messageMatch == null) continue
 
-            val (message, _, _) = decodePartialJsonString(raw, messageMatch.range.last + 1)
+            val (rawMessage, _, _) = decodePartialJsonString(raw, messageMatch.range.last + 1)
+            // 与最终解析保持 trim 语义：潜在尾随空白暂留 buffer，后续正文到来时再作为词间空白投影。
+            val message = rawMessage.trim()
             if (message.isEmpty()) continue
 
             // 查找 inner_thought（可选）；与最终解析共用截断，部分值不会以孤立高代理项结尾
@@ -131,7 +133,7 @@ class DialogueStreamParser(
             val innerMatch = innerThoughtPattern.find(raw, objStart)?.takeIf { it.range.first < objEnd }
             if (innerMatch != null) {
                 val (inner, _, _) = decodePartialJsonString(raw, innerMatch.range.last + 1)
-                innerThought = InnerThoughtLimit.truncate(inner)
+                innerThought = InnerThoughtLimit.truncate(inner.trim())
             }
 
             messages.add(

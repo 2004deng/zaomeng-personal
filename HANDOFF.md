@@ -1,9 +1,9 @@
 # 会话交接文档（造梦 / zaomeng-personal）
 
-> 生成时间：2026-12-03 10:52（Asia/Shanghai）
+> 更新时间：2026-12-03（Asia/Shanghai；第二批优化收尾）
 > 仓库：`/root/workspace/zaomeng-personal`
-> 分支：`main`；本轮接手基线：`98679fa`（接手时与本地 origin/main 引用一致）；最新状态见第 10 节。
-> 用途：给新会话接手用。先读本文 + 根目录 `AGENTS.md`（以及 `kmp/server/AGENTS.md`）。
+> 分支：`main`；本轮接手基线：`98679fa`；第一批本地提交：`044edde`；最新状态与验证以第 10 节为准。
+> 用途：给新会话接手用。先读本文第 10 节 + 根目录 `AGENTS.md`（以及 `kmp/server/AGENTS.md`）；前面章节保留历史记录。
 
 ---
 
@@ -11,17 +11,17 @@
 
 1. `cd /root/workspace/zaomeng-personal`，执行 `git status --short`、`git diff --stat`。
 2. 读根目录 `AGENTS.md` 与 `kmp/server/AGENTS.md`，遵守其中的模块边界、提示词同步、版本与密钥规则。
-3. 读本文件第 1～3 节，确认哪些改动已提交、哪些还未提交。
+3. 先读第 10 节确认本轮两批改动、验证结果和限制；第 1～9 节保留历史，不代表当前 HEAD。
 4. 不要覆盖、还原或删除与本任务无关的用户改动；未经用户明确要求，不要 commit / push。
 5. 构建和测试都在 `kmp/` 目录下运行 Gradle。
 
 可直接发给新会话的一句提示：
 
-> 请阅读仓库根目录的 HANDOFF.md 和 AGENTS.md，按交接文档继续；先看本地提交 e856d04 和未跟踪的 HANDOFF.md，不要覆盖工作区。
+> 请先阅读仓库根目录 HANDOFF.md 第 10 节、AGENTS.md 和 kmp/server/AGENTS.md，再核对 git status 与 git log；第一批约束提交为 044edde，本轮后续优化按第 10 节交接，不要自行 push 或覆盖工作区。
 
 ---
 
-## 1. 当前状态摘要
+## 1. 接手时状态摘要（历史，最新以第 10 节为准）
 
 - 当前 HEAD：`98679fa 模型配置`（2026-12-03 09:58 +0800），与 `origin/main` 同步。已包含：
   - 早前 `f44899e` 的聊天核对 / 能力探测误判 / docs/agents 修复；
@@ -349,14 +349,74 @@
 
 ## 10. 本轮接续（2026-12-03）：团队审阅与可选优化
 
-> 本节优先于前面各节的历史状态。用户已明确授权先审阅并提交输出约束改动，然后继续第 9 节优化；未授权推送。
+> 本节优先于前面各节的历史状态。用户已明确授权先审阅并提交输出约束改动，然后完成第 9 节三项优化，分别本地提交；未授权推送。lead 只负责沟通，dialogue-owner 已完成实现、集成和串行验证；dialogue-finalizer 接替完成证据收集、文档、最终检查和本地提交，旧 owner 已停止写入、构建和提交，其原 Android job 改由收尾人核验持久日志。Standards 与 Spec 已分别独立复核。
 
-### 第一批：旁白与场景提示内心约束
+### 第一批：旁白与场景提示内心约束（已本地提交）
 
+- 本地提交：`044eddefd582e6cd616fbb86c5e8103698609e4f`，提交信息：`强化对话输出约束：旁白不携带内心独白`，父提交 `98679fa`；未 push。
 - 团队按规范与需求两条线独立审阅。需求轴通过；规范轴发现装饰名在流式与最终解析之间不一致，已修复。
-- 新增 `DialogueSpeakerContract.kt`，两条路径共用去括号、标点、空白及大小写的名称规范化；场景发言共用内心过滤判定，流式场景 role 统一为 `scene`。
-- 测试补齐两种场景 speaker、装饰名、正文保留及角色内心保留；同步 `docs/server-api.md` 的行为说明。
-- 已通过：解析器、流式过滤和流式增量投影定向 JVM 回归，以及 `:server:compileAndroidMain`（1m 2s）。
-- 完整 `:server:jvmTest` 执行 347 项，1 失败、1 跳过：`PluginBuilderServiceTest` 复现交接中已有的 `UncaughtExceptionsBeforeTest`。报告内抑制异常来自读心测试的派生后台 worker 在临时目录删除后写回 receipt，不是旁白断言失败。该失败类单独 7 项复跑通过；未修改相关生产逻辑。
-- 后续：统一临时 NPC 提示规则、加入回复条数硬上限、移除未使用的纯文本解析入口，再统一回归。真实设备 UI 冒烟尚未执行。
+- 新增 `DialogueSpeakerContract.kt`，两条路径共用名称规范化与场景判定；场景发言强制去掉内心，流式场景 role 统一为 `scene`。测试覆盖场景 speaker、装饰名、正文保留及角色内心保留；同步 `docs/server-api.md`。
+- 该批定向 JVM 回归与 `:server:compileAndroidMain` 已通过。完整 `:server:jvmTest` 当时执行 347 项，1 失败、1 跳过：`PluginBuilderServiceTest` 出现 `UncaughtExceptionsBeforeTest`，报告中的抑制异常来自读心测试的派生 worker 在临时目录删除后写回 receipt；该失败类单独 7 项复跑通过。第二批已修正测试清理并重新完成全量回归，见下文。
+
+### 第二批：第 9 节三项优化（随本提交完成）
+
+1. **临时 NPC 提示与白名单一致**：`DialoguePayloadBuilder` 明确以本轮 `input.allowed_responders` 为白名单。未登记 NPC 只能由旁白/场景提示转述，不得自增参与者或承诺后续可用；保留不得虚构主角身份、秘密背景、第二名未登记 NPC 的限制。插件已登记、位于参与者和本轮白名单内的 NPC 仍可发言，运行时白名单没有扩展。
+2. **回复条数从提示落到运行时**：`DialogueResponseParser.parse(..., responseLimit)` 要求正数，在未知/禁止 speaker、空白正文及连续 canonical speaker 备选项过滤后，才计算有效响应数。普通回复、流式最终解析和纠错均传入同一 payload 上限。`dialogue`/`narration` 默认 2，`plot`/`fourth_wall` 默认 3；有效 @人物数 N 可抬高到 N，`plot` 至少 N+1；旁白/场景提示各占一条。
+3. **删除未使用的纯文本入口**：移除 `parseSingleSpeakerPlainText` 及其专属旧测试；模型主协议仍为 NDJSON，继续兼容 JSON 数组和 `responses` 包装，不启用纯文本兜底。
+
+流式新增 `DialogueStreamResponseLimit`，按白名单过滤后的原始对象 index 计数，字段/分块不重复占名额。首次生成与格式重试分别实例化 parser/limiter；重试的 `reset` 清掉旧增量。达到上限后，已接受对象的后续正文与心声继续输出；无效/重复对象不占预算，原始 index 可以有缺口。`COMMITTING` 恢复、`COMPLETED` 重放和 operation 查询继续使用已保存的响应列表，旧回执即使超过新上限也不会被重新截断，分支复制的旧历史保持原样。
+
+**回归暴露并修复的实际缺陷**
+
+- 第一轮定向测试 56 项中 2 项失败。完整括号 speaker（如 `【旁白】`、`【林 晚】`）此前被当成括号说明整体删除，导致场景对象消失、后续超额对象漏入。共享规范化现保留完整括号中的名字，仍剥离人名后的括号说明；原始预期索引 `[3, 5, 6]` 未改并已通过。
+- 纠错分支使用当前 `allowed_responders` 后暴露 state JSON 未解码：`JsonPrimitive.toString()` 给名字带入 JSON 引号，绕过 muted 匹配并污染保存名称。场景进度汇总现先经已有 `jsonMap` 递归解码，纠错继续遵守当前禁言和受控角色限制；原预期 `[沈照, 李斌]` 未改并已通过。
+- Spec 复核发现流式首尾空白与最终 `.trim()` 不一致。增量投影现等待潜在尾随空白后再决定是否作为内部空白发送，正文首个非空白字仍无需等待字符串或 JSON 闭合；内心同样先 trim 再截断。保留内部空格/换行，空白正文不投影、不占预算。
+- 测试夹具清理改用既有 `DialogueService.deleteSessionData`，先取消并等待派生/Projection worker 再删临时目录；没有修改相应生产清理逻辑。新一轮完整回归未再出现上述后台写回异常。
+
+**验证证据**
+
+下列 Gradle 均在 `kmp/` 下严格串行运行；模型调用仅使用 localhost 假 HTTP/SSE 服务和 `test-key`，没有真实模型请求。
+
+```bash
+# 定向回归：exit 0，59s，7 suites / 57 tests / 0 failures / 0 errors / 0 skipped
+./gradlew :server:jvmTest \
+  --tests 'top.wkbin.zaomeng.ktor.services.DialogueResponseParserTest' \
+  --tests 'top.wkbin.zaomeng.ktor.services.DialogueStreamResponseLimitTest' \
+  --tests 'top.wkbin.zaomeng.ktor.services.DialogueTemporaryNpcContractTest' \
+  --tests 'top.wkbin.zaomeng.ktor.services.DialogueReplyInnerThoughtTest' \
+  --tests 'top.wkbin.zaomeng.ktor.services.DialogueStreamSpeakerFilterTest' \
+  --tests 'top.wkbin.zaomeng.ktor.utils.DialogueStreamParserTest' \
+  --tests 'top.wkbin.zaomeng.ktor.services.CorrectionBranchTest' \
+  --no-daemon --stacktrace --console=plain
+
+# 完整 JVM/shared：exit 0，5m41s，395 tests / 0 failures / 0 errors / 1 skipped
+./gradlew :server:storage:jvmTest :server:llm:jvmTest :server:http:jvmTest :server:jvmTest \
+  :app:shared:jvmTest --no-daemon --stacktrace --console=plain
+# 服务端 JVM/Android 编译：exit 0，1m5s
+./gradlew :server:compileKotlinJvm :server:compileAndroidMain \
+  --no-daemon --stacktrace --console=plain
+
+# Android 原任务：持久 daemon 日志证实 BUILD SUCCESSFUL in 1m 54s；外层 job exit code 无法取回
+./gradlew :app:androidApp:testDebugUnitTest :app:androidApp:lintDebug :app:androidApp:assembleDebug \
+  --no-daemon --stacktrace --console=plain
+```
+
+完整 XML 数量：storage 3、llm 22、http 无测试源（`NO-SOURCE`）、server 365、app/shared 5；合计 395，其中 394 项实际通过。唯一跳过是既有 `SillyTavernImportTest.bundled SillyTavern export shapes are accepted`，未设置可选 `SILLYTAVERN_CHECKOUT`。HTTP 集成类 11 项覆盖模式/提及数上限、重试预算重置、当前禁言纠错、旧回执恢复/重放，以及 delta、结果、transcript、receipt 的空白一致性；limiter 8 项覆盖三种协议和 1/9/整段输入分块、合法 index 空洞、空白对象和达到上限后的后续字段。
+
+**Android 原构建与证据边界**
+
+- 原 job 为 `bash-dd7e8b4048e34217`，启动命令如上。最终收尾会话的 `job_list` 不可见该任务，单次 `job_output(..., wait=false)` 返回 `unknown job`；外层退出码与逐任务 stdout 无法取回，不能补写成 exit 0。
+- 持久日志 `/root/.gradle/daemon/9.6.1/daemon-8195.out.log` 第 45、54～67 行可核对：2026-12-03 20:04:38 +0800 开始执行，20:06:32 +0800 完成；明确输出 `BUILD SUCCESSFUL in 1m 54s`，451 actionable tasks（164 executed、21 from cache、266 up-to-date），并写入本仓库 Android lint 报告。20:38:57 +0800 检查已无 Java 进程，原构建没有继续占用 Gradle。
+- `kmp/app/androidApp/build/reports/lint-results-debug.txt` / `.xml` 的时间为 20:06:23 +0800，文本结论为 **0 errors、1 warning**：现有 `network_security_config.xml` 的 `InsecureBaseConfiguration`（允许明文流量），本轮未修改该配置。
+- `kmp/app/androidApp/build/outputs/apk/debug/androidApp-debug.apk` 及 `output-metadata.json` 时间均为 20:06:32 +0800，与日志完成窗口一致；构建成功以 daemon 的明确结论为依据，产物只作为同次构建的交叉证据。
+- 当前 `androidApp/src/` 仅有 `main`、`debug` 源文件，没有测试源，构建目录也无该模块的 unit test XML。原命令虽包含 `testDebugUnitTest`，但因逐任务 stdout 不可取回，**未确认实际执行 Android 单测用例**，也不臆写 `NO-SOURCE` 状态；本轮测试执行证据是上述 JVM/shared 回归。
+- 收尾人综合原命令记录、持久成功日志、lint 结论与同窗 APK 完成技术签核；证据已足够，不重跑已完成的 Gradle，不扩大验证范围。
+
+两轴独立只读复核均已通过：`spec-reviewer` 的 Spec 结论为 Blocker 0；`standards-backup` 的 Standards 结论为 Blocker 0，需改代码的额外建议 0。收尾人已收到两位转发的既有结论，没有重做或扩展复审；复核者未独立运行 Gradle，构建结果来自执行者证据。接口行为已同步 `docs/server-api.md` §4.3、§4.4、§5.4；最终定向 diff、敏感文件检查及 `git diff --check` 随本提交完成。
+
+**交付边界**
+
+- 本轮优化随本节单独本地提交，提交信息：`统一对话白名单与回复上限并校准流式结果`。确切优化提交哈希从 `git log --oneline 044edde..HEAD` 与最终回执核对。
+- 未执行 push，未改写已有历史，未提交密钥、签名、数据库、缓存或构建产物；未调整版本号，未生成 release APK。
+- 尚未在真实设备执行本次旁白内心过滤/流式 UI 冒烟，未用真实模型 Key 验证；这些限制继续保留。第 9 节三项优化完成后无需再次实现，后续按用户新的指示处理。
 

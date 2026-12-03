@@ -357,8 +357,7 @@ class DialogueService(
 
         // 4. 计算 max_tokens（对齐 Python _resolve_dialogue_max_tokens：
         //    推理模型会把 reasoning_content 计入输出预算，默认至少 8192，上限 16000）
-        val responseLimit = ((payload["host_action"] as? Map<*, *>)?.mapKeys { it.key.toString() }
-            ?.get("response_limit_hint") as? Number)?.toInt() ?: 0
+        val responseLimit = dialogueResponseLimit(payload)
         val maxTokens = resolveDialogueMaxTokens(
             responseLimitHint = responseLimit,
             reasoningEffort = modelSettings["reasoning_effort"] as? String ?: "auto",
@@ -406,6 +405,7 @@ class DialogueService(
                     responseContent,
                     allowedResponders,
                     forbiddenSpeakers = forbiddenSpeakers,
+                    responseLimit = responseLimit,
                 )
                 break
             } catch (e: IllegalArgumentException) {
@@ -509,10 +509,11 @@ class DialogueService(
     private fun parseDialogueResponses(
         content: String,
         participants: List<String>,
-        forbiddenSpeakers: List<String> = emptyList(),
+        forbiddenSpeakers: List<String>,
+        responseLimit: Int,
     ): List<DialogueResponse> {
         val allowed = participants + listOf("旁白", "场景提示")
-        return DialogueResponseParser.parse(content, allowed, forbiddenSpeakers)
+        return DialogueResponseParser.parse(content, allowed, forbiddenSpeakers, responseLimit = responseLimit)
     }
 
     /** 以 latest 元数据为底，原子提交本轮历史与插件规则，并恰好推进一次 revision。 */

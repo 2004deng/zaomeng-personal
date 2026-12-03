@@ -85,6 +85,147 @@ class DialogueReplyInnerThoughtTest {
     }
 
     @Test
+    fun `stream and plain replies persist the payload cap for modes and mentions`() = withHarness { harness ->
+        val cases = listOf(
+            Triple("dialogue", "请继续。", 2),
+            Triple("plot", "请继续。", 3),
+            Triple("fourth_wall", "请继续。", 3),
+            Triple("dialogue", "@林晚 @沈照 @李斌 @许宁 请回应。", 4),
+            Triple("plot", "@林晚 @沈照 @李斌 @许宁 请回应。", 5),
+        )
+        cases.forEachIndexed { index, (kind, message, cap) ->
+            val expected = PARTICIPANTS.take(cap)
+            val streamSession = harness.createSession("sess-cap-stream-$index", false, PARTICIPANTS)
+            harness.outputs += MULTI_RESPONSE_OUTPUT
+            val frames = harness.stream.replyDialogueTurnFrames(
+                RUN_ID, streamSession, message, messageKind = kind, operationId = "turn-cap-stream-$index",
+            ).toList()
+            val streamOutcome = (frames.last() as DialogueStreamFrame.Completed).outcome
+            assertEquals(expected, streamOutcome.responses.map { it.speaker })
+            assertEquals(expected, frames.filterIsInstance<DialogueStreamFrame.Delta>()
+                .map { it.event }.filter { it.field == "message" }.groupBy { it.index }.values
+                .map { it.first().speaker })
+            assertEquals(expected, harness.storedTranscript(streamSession).drop(1).map { it.getValue("speaker").jsonPrimitive.content })
+            assertEquals(streamOutcome.responses, requireNotNull(
+                harness.operations.get(RUN_ID, streamSession, "turn-cap-stream-$index")?.result,
+            ).responses)
+
+            val plainSession = harness.createSession("sess-cap-plain-$index", false, PARTICIPANTS)
+            harness.outputs += MULTI_RESPONSE_OUTPUT
+            val plainOutcome = harness.dialogue.replyDialogueTurnOutcome(
+                RUN_ID, plainSession, message, messageKind = kind, operationId = "turn-cap-plain-$index",
+            )
+            assertEquals(streamOutcome.responses, plainOutcome.responses)
+            assertEquals(expected, plainOutcome.appendedTranscript.drop(1).map { it.getValue("speaker").jsonPrimitive.content })
+            assertEquals(expected, harness.storedTranscript(plainSession).drop(1).map { it.getValue("speaker").jsonPrimitive.content })
+            assertEquals(plainOutcome.responses, requireNotNull(
+                harness.operations.get(RUN_ID, plainSession, "turn-cap-plain-$index")?.result,
+            ).responses)
+            assertEquals(false, harness.requests.last()["stream"]?.jsonPrimitive?.booleanOrNull)
+        }
+        assertEquals(cases.size * 2, harness.requests.size)
+    }
+
+    @Test
+    fun `streamed whitespace agrees with final transcript and receipt`() = withHarness { harness ->
+        val sessionId = harness.createSession("sess-whitespace", enhancerOn = true)
+        harness.outputs += """{"speaker":"林晚","message":"  请 进。\n门开着。  ","inner_thought":"  先 观察。  "}"""
+        val frames = harness.stream.replyDialogueTurnFrames(
+            RUN_ID, sessionId, "开门。", messageKind = "dialogue", operationId = "turn-whitespace",
+        ).toList()
+        val deltas = frames.filterIsInstance<DialogueStreamFrame.Delta>().map { it.event }
+        val response = (frames.last() as DialogueStreamFrame.Completed).outcome.responses.single()
+        assertEquals("请 进。\n门开着。", response.message)
+        assertEquals("先 观察。", response.innerThought)
+        assertEquals(response.message, deltas.textOf("message"))
+        assertEquals(response.innerThought, deltas.textOf("inner_thought"))
+        assertEquals(response.message, harness.storedTranscript(sessionId).last().getValue("message").jsonPrimitive.content)
+        assertEquals(response.innerThought, harness.storedTranscript(sessionId).last().innerThought())
+        assertEquals(response, requireNotNull(harness.operations.get(RUN_ID, sessionId, "turn-whitespace")?.result).responses.single())
+        assertEquals(1, harness.requests.size)
+    }
+
+    @Test
+    fun `format retry gets a fresh stream response budget`() = withHarness { harness ->
+        val sessionId = harness.createSession("sess-cap-retry", false, PARTICIPANTS)
+        // 未闭合数组不能被最终解析回收；首轮已投影的两个对象先耗满上限。
+        harness.outputs += "[" + MULTI_RESPONSE_OUTPUT.replace("\n", ",") + ","
+        harness.outputs += MULTI_RESPONSE_OUTPUT
+        val frames = harness.stream.replyDialogueTurnFrames(
+            RUN_ID, sessionId, "请继续。", messageKind = "dialogue", operationId = "turn-cap-retry",
+        ).toList()
+        val (first, retry) = splitAtReset(frames)
+        listOf(first, retry).forEach { attempt ->
+            assertEquals(PARTICIPANTS.take(2), attempt.filter { it.field == "message" }
+                .groupBy(StreamEvent::index).values.map { it.first().speaker })
+            assertEquals("回应1。回应2。", attempt.textOf("message"))
+        }
+        assertEquals(2, harness.requests.size)
+        assertEquals(PARTICIPANTS.take(2), (frames.last() as DialogueStreamFrame.Completed).outcome.responses.map { it.speaker })
+        assertEquals(3, harness.storedTranscript(sessionId).size)
+    }
+
+    @Test
+    fun `correction enforces cap after its current responder whitelist`() = withHarness { harness ->
+        val sessionId = harness.createSession("sess-cap-correction", false, PARTICIPANTS)
+        harness.dialogue.replyDialogueTurnOutcome(
+            RUN_ID, sessionId, "请继续。", messageKind = "dialogue", operationId = "turn-original",
+        )
+        val source = harness.storedTranscript(sessionId)
+        harness.storage.updateSessionManifest(RUN_ID, sessionId) { current ->
+            buildJsonObject {
+                current.forEach { (key, value) -> put(key, value) }
+                put("muted_characters", buildJsonArray { add(JsonPrimitive("林晚")) })
+            }
+        }
+        harness.outputs += MULTI_RESPONSE_OUTPUT
+        val branch = harness.advanced.correctLatest(RUN_ID, sessionId)
+        val branchId = branch.getValue("session_id").jsonPrimitive.content
+        assertEquals(listOf("沈照", "李斌"), harness.storedTranscript(branchId).drop(1)
+            .map { it.getValue("speaker").jsonPrimitive.content })
+        assertEquals(source, harness.storedTranscript(sessionId))
+        assertEquals(2, harness.requests.size)
+    }
+
+    @Test
+    fun `legacy committing and completed receipts keep responses beyond the new cap`() = withHarness { harness ->
+        val legacy = DialogueResponseParser.parse(MULTI_RESPONSE_OUTPUT, PARTICIPANTS)
+        listOf(false, true).forEach { streaming ->
+            val sessionId = harness.createSession("sess-legacy-$streaming", false, PARTICIPANTS)
+            val operationId = "turn-legacy-$streaming"
+            val active = harness.operations.begin(ReplyOperationRequest(
+                RUN_ID, sessionId, operationId, "旧请求", "dialogue",
+            )) as ReplyOperationBegin.Active
+            harness.operations.markCommitting(active.lease, ReplyOperationResult(
+                turnId = operationId,
+                committedRevision = 1,
+                transcriptCountAtCommit = legacy.size + 1,
+                appendedTranscript = emptyList(),
+                message = "旧请求",
+                messageKind = "dialogue",
+                inputSpeaker = "User",
+                responses = legacy,
+            ))
+            harness.operations.release(active.lease)
+            suspend fun reply(): DialogueReplyOutcome = if (streaming) {
+                (harness.stream.replyDialogueTurnFrames(
+                    RUN_ID, sessionId, "旧请求", "dialogue", operationId = operationId,
+                ).toList().single() as DialogueStreamFrame.Completed).outcome
+            } else {
+                harness.dialogue.replyDialogueTurnOutcome(
+                    RUN_ID, sessionId, "旧请求", "dialogue", operationId = operationId,
+                )
+            }
+            assertEquals(legacy, reply().responses, "COMMITTING 恢复必须保留既有回执")
+            val replay = reply()
+            assertTrue(replay.replayed)
+            assertEquals(legacy, replay.responses, "COMPLETED 重放必须保留既有回执")
+            assertEquals(legacy.size + 1, harness.storedTranscript(sessionId).size)
+        }
+        assertTrue(harness.requests.isEmpty(), "旧回执恢复和重放都不应请求模型")
+    }
+
+    @Test
     fun `plain reply commits no inner thought when mind reading is off`() = withHarness { harness ->
         val sessionId = harness.createSession("sess-plain-off", enhancerOn = false)
         val outcome = harness.dialogue.replyDialogueTurnOutcome(
@@ -154,12 +295,17 @@ class DialogueReplyInnerThoughtTest {
         val storage: StorageService,
         val dialogue: DialogueService,
         val stream: DialogueStreamService,
+        val advanced: DialogueAdvancedService,
         val operations: DialogueReplyOperationCoordinator,
         val requests: List<JsonObject>,
         val outputs: Queue<String>,
     ) {
         /** 直接写 session manifest；enhancerOn 时写入 inner-thoughts 增强器状态。 */
-        fun createSession(sessionId: String, enhancerOn: Boolean): String {
+        fun createSession(
+            sessionId: String,
+            enhancerOn: Boolean,
+            participants: List<String> = listOf(SPEAKER),
+        ): String {
             storage.writeTextAtomically(
                 storage.getDialogueSessionManifestFile(RUN_ID, sessionId),
                 buildJsonObject {
@@ -168,7 +314,7 @@ class DialogueReplyInnerThoughtTest {
                     put("title", "读心测试")
                     put("mode", "observe")
                     put("status", "ready")
-                    put("participants", buildJsonArray { add(JsonPrimitive(SPEAKER)) })
+                    put("participants", buildJsonArray { participants.forEach { add(JsonPrimitive(it)) } })
                     put("transcript", buildJsonArray {})
                     if (enhancerOn) {
                         put("plugin_enhancer_states", buildJsonObject {
@@ -227,7 +373,14 @@ class DialogueReplyInnerThoughtTest {
             val prompts = PromptLoader(JvmPromptSource())
             val dialogue = DialogueService(storage, client, prompts, operations = operations)
             val stream = DialogueStreamService(storage, client, prompts, dialogue, operations = operations)
-            block(Harness(directory, storage, dialogue, stream, operations, requests, outputs))
+            val advanced = DialogueAdvancedService(storage, client, prompts)
+            try {
+                block(Harness(directory, storage, dialogue, stream, advanced, operations, requests, outputs))
+            } finally {
+                storage.listDialogueSessionIds(RUN_ID).forEach { sessionId ->
+                    dialogue.deleteSessionData(RUN_ID, sessionId)
+                }
+            }
         } finally {
             client.close()
             server.stop(0)
@@ -240,6 +393,10 @@ class DialogueReplyInnerThoughtTest {
         const val SPEAKER = "林晚"
         const val THOUGHT = "他来得正好。"
         const val MODEL_OUTPUT = """{"speaker":"林晚","message":"请进。","inner_thought":"他来得正好。"}"""
+        val PARTICIPANTS = listOf("林晚", "沈照", "李斌", "许宁", "顾远")
+        val MULTI_RESPONSE_OUTPUT = PARTICIPANTS.mapIndexed { index, speaker ->
+            """{"speaker":"$speaker","message":"回应${index + 1}。"}"""
+        }.joinToString("\n")
 
         // 根对象与 inner_thought 均未闭合：流式能投影出内心，最终解析失败
         const val TRUNCATED_OUTPUT = """{"speaker":"林晚","message":"请","inner_thought":"他来得正好。"""

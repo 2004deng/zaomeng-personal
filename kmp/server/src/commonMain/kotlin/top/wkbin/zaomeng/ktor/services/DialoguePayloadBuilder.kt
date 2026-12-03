@@ -727,7 +727,7 @@ class DialoguePayloadBuilder(
      * 从 session["state"] 的 scene/presence/progression 汇总，并合并 session["scene_progress"] 覆盖。
      */
     private fun loadCanonicalSceneProgress(session: JsonObject): Map<String, Any?> {
-        val state = session["state"]?.jsonObject ?: emptyMap()
+        val state = jsonMap(session["state"]?.jsonObject)
         val scene = (state["scene"] as? Map<*, *>)?.mapKeys { it.key.toString() } ?: emptyMap()
         val presence = (state["presence"] as? Map<*, *>)?.mapKeys { it.key.toString() } ?: emptyMap()
         val progression = (state["progression"] as? Map<*, *>)?.mapKeys { it.key.toString() } ?: emptyMap()
@@ -1118,10 +1118,11 @@ class DialoguePayloadBuilder(
                 }
                 ),
             "temporary_npc_rule" to (
-                "When the scene genuinely needs a brief third-party intervention, you may introduce one named temporary NPC and give them a short in-character reply. " +
-                    "Use a specific role-bearing name such as '店小二' or '巡夜人'; do not invent a protagonist, secret backstory, or a second NPC. " +
-                    "Once introduced, that NPC remains available for later in-scene interaction until they leave."
-                ),
+                "本轮允许回应者以 input.allowed_responders 为唯一白名单。未登记临时 NPC 仅在确需短暂第三方介入时登场，只能由「旁白」或「场景提示」转述一名有明确职责的来客（如店小二、巡夜人）的动作或台词；" +
+                    "不得输出以该 NPC 名字为 speaker 的独立回复对象，不得虚构主角身份、秘密背景或第二名未登记 NPC。" +
+                    "只有已由插件登记、列入 participants 且位于本轮 allowed_responders 的临时 NPC，才能像其他在场角色一样回复。" +
+                    "不得自行将未登记 NPC 加入参与者名单，也不得承诺其在后续回合继续可用。"
+            ),
         )
 
         val completedTurns = loadCompletedTurnRecords(session)
