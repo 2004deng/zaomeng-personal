@@ -19,6 +19,8 @@ import kotlinx.coroutines.launch
 data class ModelChoice(
     val id: String,
     val title: String,
+    /** 图像等非对话模型可以展示，但不能被选作对话模型档案。 */
+    val chatSupported: Boolean = true,
 )
 
 data class ModelCatalog(
@@ -90,13 +92,12 @@ val modelCatalogs = listOf(
     ModelCatalog(
         "sensenova", "商汤日日新", "openai-compatible", "https://token.sensenova.cn/v1",
         listOf(
-            ModelChoice("sensenova-6.8-flash-lite", "日日新 6.8 Flash-Lite"),
-            ModelChoice("deepseek-v4-flash", "DeepSeek V4 Flash"),
             ModelChoice("deepseek-flash", "DeepSeek Flash"),
-            ModelChoice("deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
-            ModelChoice("deepseek-v4-pro", "DeepSeek V4 Pro"),
-            ModelChoice("glm-5.2", "GLM-5.2"),
-            ModelChoice("kimi-k3", "Kimi K3")
+            ModelChoice("glm-5.3", "GLM-5.3"),
+            ModelChoice("kimi-k3", "Kimi K3"),
+            ModelChoice("sensenova-6.8-flash", "日日新 6.8 Flash"),
+            ModelChoice("sensenova-6.8-flash-lite", "日日新 6.8 Flash-Lite"),
+            ModelChoice("sensenova-u1.6-lite", "日日新 U1.6 Lite", chatSupported = false)
         ),
     ),
     ModelCatalog("custom", "自定义", "openai-compatible", "", emptyList()),

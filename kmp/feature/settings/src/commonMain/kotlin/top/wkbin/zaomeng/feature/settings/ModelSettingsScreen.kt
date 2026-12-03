@@ -741,7 +741,12 @@ private fun ModelSelectionSheet(
                 }
             }
             items(filteredModels, key = { it.id }) { model ->
-                SheetChoiceRow(title = model.title, selected = model.id == selectedModel, onClick = { onSelect(model.id) })
+                SheetChoiceRow(
+                    title = model.title,
+                    subtitle = if (model.chatSupported) null else "图像模型，暂不支持对话",
+                    selected = model.id == selectedModel,
+                    onClick = { if (model.chatSupported) onSelect(model.id) },
+                )
             }
         }
     }
@@ -750,6 +755,7 @@ private fun ModelSelectionSheet(
 @Composable
 private fun SheetChoiceRow(
     title: String,
+    subtitle: String? = null,
     selected: Boolean,
     leading: @Composable (() -> Unit)? = null,
     onClick: () -> Unit,
@@ -757,6 +763,7 @@ private fun SheetChoiceRow(
     BasicComponent(
         modifier = Modifier.fillMaxWidth(),
         title = title,
+        summary = subtitle,
         startAction = leading,
         endActions = if (selected) {
             {

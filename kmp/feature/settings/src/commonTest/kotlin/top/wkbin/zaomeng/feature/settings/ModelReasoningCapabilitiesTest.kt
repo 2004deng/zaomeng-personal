@@ -2,6 +2,7 @@ package top.wkbin.zaomeng.feature.settings
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class ModelReasoningCapabilitiesTest {
@@ -67,23 +68,27 @@ class ModelReasoningCapabilitiesTest {
         assertEquals("https://token.sensenova.cn/v1", catalog.baseUrl)
         assertEquals(
             listOf(
-                "sensenova-6.8-flash-lite",
-                "deepseek-v4-flash",
                 "deepseek-flash",
-                "deepseek-v4.1-flash",
-                "deepseek-v4-pro",
-                "glm-5.2",
+                "glm-5.3",
                 "kimi-k3",
+                "sensenova-6.8-flash",
+                "sensenova-6.8-flash-lite",
+                "sensenova-u1.6-lite",
             ),
             catalog.models.map { it.id },
         )
+        assertFalse(catalog.models.first { it.id == "sensenova-u1.6-lite" }.chatSupported)
         assertEquals(
             listOf("auto", "off", "low", "medium", "high", "xhigh", "max"),
-            modelReasoningEfforts(catalog.provider, catalog.baseUrl, "glm-5.2"),
+            modelReasoningEfforts(catalog.provider, catalog.baseUrl, "glm-5.3"),
         )
         assertEquals(
             listOf("auto", "off", "low", "medium", "high", "xhigh", "max"),
             modelReasoningEfforts(catalog.provider, catalog.baseUrl, "deepseek-v4.1-flash"),
+        )
+        assertEquals(
+            listOf("auto", "off", "low", "medium", "high", "xhigh"),
+            modelReasoningEfforts(catalog.provider, catalog.baseUrl, "sensenova-6.8-flash"),
         )
         assertEquals(
             listOf("auto", "off"),

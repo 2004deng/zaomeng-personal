@@ -100,7 +100,7 @@ class LlmClient(
          * 日日新开放平台（token.sensenova.cn）：
          * - sensenova-* 用 reasoning_effort:"none" 关闭思考（官方文档与实测）；
          * - DeepSeek / GLM 系用 thinking:{"type":"disabled"} 关闭思考；
-         * - glm-5.2 与 deepseek-v4.1-flash 保留 max；其余模型把 max 收敛为 xhigh，避开 deepseek-v4-flash 对 max 返回 400。
+         * - glm-5.x 与 deepseek-v4.1-flash 保留 max；其余模型把 max 收敛为 xhigh，避开 deepseek-v4-flash 对 max 返回 400。
          */
         private fun senseNovaReasoningParams(model: String, effort: String): Pair<JsonObject?, String?> {
             val normalized = model.trim().lowercase()
@@ -113,8 +113,8 @@ class LlmClient(
                 return null to value
             }
             if (effort == "off") return DISABLED_THINKING to null
-            // glm-5.2 与 deepseek-v4.1-flash 支持最强 max；deepseek-v4-flash 等对 max 返回 400，收敛为 xhigh。
-            val value = if (effort == "max" && (normalized == "glm-5.2" || normalized.startsWith("deepseek-v4.1-"))) {
+            // glm-5.x 与 deepseek-v4.1-flash 支持最强 max；deepseek-v4-flash 等对 max 返回 400，收敛为 xhigh。
+            val value = if (effort == "max" && (normalized.startsWith("glm-5.") || normalized.startsWith("deepseek-v4.1-"))) {
                 "max"
             } else if (effort == "max") {
                 "xhigh"

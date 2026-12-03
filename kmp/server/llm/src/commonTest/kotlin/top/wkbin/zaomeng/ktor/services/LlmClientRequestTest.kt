@@ -41,7 +41,7 @@ class LlmClientRequestTest {
             "max_tokens",
             LlmClient.resolveTokenParameter(
                 mapOf("base_url" to baseUrl, "token_parameter" to "auto"),
-                "glm-5.2",
+                "glm-5.3",
             ),
         )
 
@@ -58,7 +58,7 @@ class LlmClientRequestTest {
         assertEquals("disabled", deepseekOff.first?.get("type")?.jsonPrimitive?.content)
 
         val strongest = LlmClient.resolveReasoningParams(
-            mapOf("base_url" to baseUrl, "model" to "glm-5.2", "reasoning_effort" to "max"),
+            mapOf("base_url" to baseUrl, "model" to "glm-5.3", "reasoning_effort" to "max"),
         )
         assertEquals("max", strongest.second)
         assertEquals(
@@ -76,7 +76,7 @@ class LlmClientRequestTest {
         assertEquals(
             null,
             LlmClient.resolveReasoningParams(
-                mapOf("base_url" to baseUrl, "model" to "glm-5.2", "reasoning_effort" to "auto"),
+                mapOf("base_url" to baseUrl, "model" to "glm-5.3", "reasoning_effort" to "auto"),
             ).second,
         )
         assertEquals(
