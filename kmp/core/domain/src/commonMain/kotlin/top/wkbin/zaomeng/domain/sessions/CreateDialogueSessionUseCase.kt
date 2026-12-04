@@ -35,12 +35,13 @@ class CreateDialogueSessionUseCase(
     suspend operator fun invoke(command: CreateDialogueSessionCommand): DialogueSessionDto {
         val normalized = command.normalized()
         val knownKeys = optional { gateway.listSessions(normalized.runId).mapTo(mutableSetOf(), ::sessionKey) }
-            ?: emptySet()
         return try {
             gateway.createSession(normalized)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Throwable) {
+            // Without a baseline, an old matching session cannot prove this request succeeded.
+            if (knownKeys == null) throw failure
             val recovered = optional { gateway.listSessions(normalized.runId) }
                 ?.firstOrNull { session -> sessionKey(session) !in knownKeys && session.matches(normalized) }
             recovered ?: throw failure

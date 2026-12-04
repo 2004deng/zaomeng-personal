@@ -112,4 +112,34 @@ class DialogueStreamParserTest {
         assertEquals(listOf(0, 2), events.map { it.index }.distinct())
         assertEquals("firstreply", events.joinToString("") { it.text })
     }
+
+    @Test
+    fun projectsEscapedUnicodeAndArbitraryFieldOrderAcrossSingleCharacterChunks() {
+        val content = """{"message":"开 \"引号\" \\ 路径 你 😀","inner_thought":"心\n声","speaker":"林夕"}"""
+        val parser = DialogueStreamParser(chunkSize = 24)
+        val events = content.flatMap { parser.feed(it.toString()) }
+        val parsed = DialogueResponseParser.parse(content, allowedSpeakers = listOf("林夕")).single()
+
+        assertEquals(parsed.message, events.filter { it.field == "message" }.joinToString("") { it.text })
+        assertEquals(parsed.innerThought, events.filter { it.field == "inner_thought" }.joinToString("") { it.text })
+        assertEquals("林夕", events.first().speaker)
+    }
+
+    @Test
+    fun largeMessageMatchesOneFeedWhenFedInTinyChunks() {
+        val message = "对白😀".repeat(20_000)
+        val content = "{\"message\":\"" + message + "\",\"speaker\":\"林夕\"}"
+        val oneFeed = DialogueStreamParser().feed(content)
+        val chunkedParser = DialogueStreamParser()
+        val tinyChunks = buildList {
+            content.chunked(3).forEach { addAll(chunkedParser.feed(it)) }
+        }
+
+        fun messageText(events: List<StreamEvent>) =
+            events.filter { it.field == "message" }.joinToString("") { it.text }
+
+        assertEquals(message, messageText(oneFeed))
+        assertEquals(messageText(oneFeed), messageText(tinyChunks))
+        assertEquals(content, chunkedParser.fullContent())
+    }
 }

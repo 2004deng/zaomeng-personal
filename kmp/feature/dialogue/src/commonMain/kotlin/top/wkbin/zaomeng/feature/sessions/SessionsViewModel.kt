@@ -29,6 +29,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -139,7 +141,7 @@ class SessionsViewModel(
     private var searchJob: Job? = null
     private var avatarJob: Job? = null
     private var hasResumed = false
-    private val loadedAvatarKeys = mutableSetOf<String>()
+    private val avatarCache = SessionAvatarCache()
 
     fun load(runId: String? = null, force: Boolean = false) {
         val normalizedRunId = runId?.trim()?.takeIf(String::isNotEmpty)
@@ -810,18 +812,27 @@ class SessionsViewModel(
 
     /** 为当前可见会话补齐缺失的头像（Paging 加载新页面时由 UI 触发）。 */
     fun ensureAvatars(sessions: List<DialogueSessionDto>) {
+        avatarJob?.cancel()
         val targets = sessions.asSequence()
             .flatMap { session ->
-                session.characterAvatars.asSequence().map { (character, version) ->
-                    SessionAvatarReference(session.runId, character, version)
-                }
+                session.participants.asSequence().filter(String::isNotBlank).take(SESSION_AVATAR_LIMIT)
+                    .mapNotNull { character ->
+                        session.characterAvatars[character]?.let { version ->
+                            SessionAvatarReference(session.runId, character, version)
+                        }
+                    }
             }
             .filter { it.runId.isNotBlank() && it.character.isNotBlank() && it.version.isNotBlank() }
-            .filter { it.cacheKey !in loadedAvatarKeys }
-            .distinct()
+            .distinctBy(SessionAvatarReference::key)
+            .filter { avatar ->
+                val loaded = avatarCache.isLoaded(avatar)
+                if (!loaded) avatarCache.remove(avatar.key)
+                !loaded
+            }
             .toList()
+        val cached = avatarCache.snapshot()
+        mutableState.update { it.copy(avatarBytes = cached) }
         if (targets.isEmpty()) return
-        avatarJob?.cancel()
         avatarJob = viewModelScope.launch {
             targets.forEach { avatar ->
                 val bytes = try {
@@ -831,10 +842,11 @@ class SessionsViewModel(
                 } catch (_: Throwable) {
                     null
                 } ?: return@forEach
-                // 只在成功后登记：失败或被取消时保留 key 会让该头像永不重试。
-                loadedAvatarKeys += avatar.cacheKey
-                mutableState.update { current ->
-                    current.copy(avatarBytes = current.avatarBytes + (avatar.key to bytes))
+                currentCoroutineContext().ensureActive()
+                // 失败、取消或被逐出的版本可在下次进入可见区域时重新加载。
+                if (avatarCache.put(avatar, bytes)) {
+                    val snapshot = avatarCache.snapshot()
+                    mutableState.update { current -> current.copy(avatarBytes = snapshot) }
                 }
             }
         }
@@ -955,20 +967,6 @@ private data class LoadedSessionResources(
     val selfCards: List<ReusableCardDto>,
     val openingPresets: List<ReusableCardDto>,
 )
-
-private data class SessionAvatarReference(
-    val runId: String,
-    val character: String,
-    val version: String,
-) {
-    /** UI 读取头像使用的键（不含版本），与 SessionsScreen 保持一致。 */
-    val key: String
-        get() = "$runId|$character"
-
-    /** 去重键必须含版本：头像更新后 version 变化，需要重新拉取覆盖旧字节。 */
-    val cacheKey: String
-        get() = "$runId|$character|$version"
-}
 
 private data class PagerParams(
     val runId: String?,

@@ -49,6 +49,8 @@ class DialoguePromptPreviewTest {
                 it.responseBody.write(response)
             }
         }
+        val dialogue = DialogueService(storage)
+        var openedSession: Pair<String, String>? = null
         upstream.start()
         try {
             SettingsManagementService(storage, keys).saveModelSettings(
@@ -60,11 +62,11 @@ class DialoguePromptPreviewTest {
             val runId = RunPackageService(storage).importPackage(ImportRunPackageRequest(
                 "card.json", Base64.getEncoder().encodeToString(card.encodeToByteArray()),
             )).getValue("run_id").jsonPrimitive.content
-            val dialogue = DialogueService(storage)
             val sessions = SessionManagementService(storage, dialogue)
             val service = DialogueStreamService(storage, llm, PromptLoader(JvmPromptSource()), dialogue)
             val sessionId = sessions.openDialogueSession(runId, "insert", listOf("林晚"))
                 .getValue("session_id").jsonPrimitive.content
+            openedSession = runId to sessionId
             val frames = service.replyDialogueTurnFrames(
                 runId, sessionId, "开门。", messageKind = "dialogue", operationId = "turn-preview", includePromptPreview = true,
             ).toList()
@@ -79,9 +81,14 @@ class DialoguePromptPreviewTest {
             assertTrue(normal.none { it is DialogueStreamFrame.PromptPreview })
             assertTrue(normal.last() is DialogueStreamFrame.Completed)
         } finally {
-            upstream.stop(0)
-            llm.close()
-            directory.deleteRecursively()
+            try {
+                // Cancel and join derived workers before their documents disappear.
+                openedSession?.let { (runId, sessionId) -> dialogue.deleteSessionData(runId, sessionId) }
+            } finally {
+                upstream.stop(0)
+                llm.close()
+                directory.deleteRecursively()
+            }
         }
     }
 

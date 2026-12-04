@@ -2,277 +2,321 @@ package top.wkbin.zaomeng.ktor.utils
 
 import kotlinx.serialization.Serializable
 
-/**
- * 对话流式 JSON 增量投影器
- *
- * 将流式结构化 JSON 投影为可读的对话消息增量
- * 对应 Python 的 DialogueJsonDeltaProjector
- */
-class DialogueStreamParser(
-    private val chunkSize: Int = 24
-) {
-    private val buffer = StringBuilder()
-    private val emittedLengths = mutableMapOf<String, Int>()
-    private var implicitThoughtEnd = 0
-    private var invalidated = false
+/** Incrementally projects dialogue strings while retaining the raw response for final validation. */
+class DialogueStreamParser(private val chunkSize: Int = 24) {
+    init { require(chunkSize > 0) { "chunkSize must be positive" } }
 
-    // 正则表达式：匹配 JSON 中的 "speaker": "
-    private val speakerPattern = Regex(""""speaker"\s*:\s*"""")
-    private val messagePattern = Regex(""""message"\s*:\s*"""")
-    private val innerThoughtPattern = Regex(""""inner_thought"\s*:\s*"""")
+    private val buffer = StringBuilder()
+    private val projection = JsonProjection(chunkSize)
+    private val pendingTag = StringBuilder()
+    private var thoughtDepth = 0
+    private var jsonDepth = 0
+    private var inString = false
+    private var escaped = false
+    private var emitted = false
+    private var invalidated = false
+    private var prefixPhase = 0 // 0: start, 1: fence ticks, 2: fence language, 3: JSON, 4: prose
+    private var fenceTicks = 0
+    private val fenceLanguage = StringBuilder()
 
     fun reset() {
         buffer.clear()
-        emittedLengths.clear()
-        implicitThoughtEnd = 0
+        pendingTag.clear()
+        thoughtDepth = 0
+        jsonDepth = 0
+        inString = false
+        escaped = false
+        emitted = false
         invalidated = false
+        resetProjection()
     }
 
-    /**
-     * 返回已累积的完整原始输出（供流式结束后解析最终 responses）。
-     */
     fun fullContent(): String = buffer.toString()
 
-    /**
-     * 喂入新的原始增量数据
-     * @return 投影出的事件列表
-     */
     fun feed(delta: String): List<StreamEvent> {
         require(!invalidated) { "模型输出的思考边界有歧义，请重新生成回复。" }
         buffer.append(delta)
-        val answer = dialogueAnswerContent(buffer.toString())
-        if (answer.implicitThoughtEnd != implicitThoughtEnd && emittedLengths.isNotEmpty()) {
-            // A previously valid JSON prefix cannot be identified as reasoning until this
-            // late marker arrives. Stop rather than append a different answer at old offsets.
-            invalidated = true
-            throw IllegalArgumentException("模型在已显示的回复后返回了思考结束标记，无法安全继续，请重新生成回复。")
-        }
-        implicitThoughtEnd = answer.implicitThoughtEnd
-        val messages = if (hasStructuredDialogueStart(answer.text)) projectMessages(answer.text) else emptyList()
         val events = mutableListOf<StreamEvent>()
-
-        val visibleMessages = messages.filterIndexed { index, message ->
-            index == 0 || messages[index - 1].speaker != message.speaker
-        }
-        visibleMessages.forEach { message ->
-            val index = message.index
-            val role = if (message.speaker in setOf("旁白", "场景提示")) "scene" else "assistant"
-
-            // 处理 message 字段
-            processField(
-                index = index,
-                speaker = message.speaker,
-                role = role,
-                field = "message",
-                value = message.message,
-                events = events
-            )
-
-            // 处理 inner_thought 字段
-            if (message.innerThought.isNotEmpty()) {
-                processField(
-                    index = index,
-                    speaker = message.speaker,
-                    role = role,
-                    field = "inner_thought",
-                    value = message.innerThought,
-                    events = events
-                )
-            }
-        }
-
+        val emittedBeforeFeed = emitted
+        for (char in delta) consumeRaw(char, events, emittedBeforeFeed)
+        if (events.isNotEmpty()) emitted = true
         return events
     }
 
-    private fun processField(
-        index: Int,
-        speaker: String,
-        role: String,
-        field: String,
-        value: String,
-        events: MutableList<StreamEvent>
-    ) {
-        val key = "$index:$field"
-        val emitted = emittedLengths[key] ?: 0
-
-        if (value.length <= emitted) return
-
-        val suffix = value.substring(emitted)
-        emittedLengths[key] = value.length
-
-        // 按 chunkSize 切分
-        var offset = 0
-        while (offset < suffix.length) {
-            val end = minOf(offset + chunkSize, suffix.length)
-            events.add(
-                StreamEvent(
-                    index = index,
-                    speaker = speaker,
-                    role = role,
-                    field = field,
-                    text = suffix.substring(offset, end)
-                )
-            )
-            offset = end
+    private fun consumeRaw(char: Char, events: MutableList<StreamEvent>, emittedBeforeFeed: Boolean) {
+        if (inString) {
+            if (thoughtDepth == 0) appendVisible(char, events)
+            if (escaped) escaped = false
+            else if (char == '\\') escaped = true
+            else if (char == '"') inString = false
+            return
         }
-    }
-
-    private fun projectMessages(raw: String): List<ProjectedMessage> {
-        val messages = mutableListOf<ProjectedMessage>()
-
-        // 查找所有 "speaker": " 的位置
-        val speakerMatches = speakerPattern.findAll(raw).toList()
-
-        for ((itemIndex, match) in speakerMatches.withIndex()) {
-            // 解码 speaker 值
-            val (speaker, speakerComplete, speakerEnd) = decodePartialJsonString(raw, match.range.last + 1)
-            if (!speakerComplete || speaker.isBlank()) continue
-
-            // 找到包含这个 speaker 的对象范围
-            val (objStart, objEnd) = findObjectBounds(raw, match.range.first)
-
-            // 在对象范围内查找 "message": "
-            val messageMatch = messagePattern.find(raw, objStart)?.takeIf { it.range.first < objEnd }
-            if (messageMatch == null) continue
-
-            val (rawMessage, _, _) = decodePartialJsonString(raw, messageMatch.range.last + 1)
-            // 与最终解析保持 trim 语义：潜在尾随空白暂留 buffer，后续正文到来时再作为词间空白投影。
-            val message = rawMessage.trim()
-            if (message.isEmpty()) continue
-
-            // 查找 inner_thought（可选）；与最终解析共用截断，部分值不会以孤立高代理项结尾
-            var innerThought = ""
-            val innerMatch = innerThoughtPattern.find(raw, objStart)?.takeIf { it.range.first < objEnd }
-            if (innerMatch != null) {
-                val (inner, _, _) = decodePartialJsonString(raw, innerMatch.range.last + 1)
-                innerThought = InnerThoughtLimit.truncate(inner.trim())
-            }
-
-            messages.add(
-                ProjectedMessage(
-                    index = itemIndex,
-                    speaker = speaker.trim(),
-                    message = message,
-                    innerThought = innerThought
-                )
-            )
-        }
-
-        return messages
-    }
-
-    /**
-     * 解码 JSON 字符串（从开引号结束位置开始）
-     * @return Triple(解码的字符串, 是否完整, 结束位置)
-     */
-    private fun decodePartialJsonString(text: String, start: Int): Triple<String, Boolean, Int> {
-        val chars = StringBuilder()
-        var index = start
-
-        while (index < text.length) {
-            val char = text[index]
-
-            // 遇到闭引号，字符串完整
-            if (char == '"') {
-                return Triple(chars.toString(), true, index + 1)
-            }
-
-            // 非转义字符
-            if (char != '\\') {
-                chars.append(char)
-                index++
-                continue
-            }
-
-            // 转义字符：需要下一个字符
-            if (index + 1 >= text.length) break
-
-            val escaped = text[index + 1]
-            when (escaped) {
-                'u' -> {
-                    // Unicode 转义：\uXXXX
-                    if (index + 6 > text.length) break
-                    val digits = text.substring(index + 2, index + 6)
-                    val codePoint = digits.toIntOrNull(16)
-                    if (codePoint != null) {
-                        chars.append(codePoint.toChar())
-                    } else {
-                        chars.append('�')
+        if (pendingTag.isNotEmpty()) {
+            pendingTag.append(char)
+            val candidate = pendingTag.toString()
+            if (candidate.equals("<think>", true) || candidate.equals("</think>", true)) {
+                pendingTag.clear()
+                if (candidate.equals("<think>", true)) {
+                    if (thoughtDepth == 0 && prefixPhase != 3) resetProjection()
+                    thoughtDepth++
+                } else if (thoughtDepth > 0) {
+                    thoughtDepth--
+                } else {
+                    if (emittedBeforeFeed) {
+                        invalidated = true
+                        throw IllegalArgumentException("模型在已显示的回复后返回了思考结束标记，无法安全继续，请重新生成回复。")
                     }
-                    index += 6
+                    events.clear()
+                    resetProjection()
                 }
-                '"' -> { chars.append('"'); index += 2 }
-                '\\' -> { chars.append('\\'); index += 2 }
-                '/' -> { chars.append('/'); index += 2 }
-                'b' -> { chars.append('\b'); index += 2 }
-                'f' -> { chars.append(''); index += 2 }
-                'n' -> { chars.append('\n'); index += 2 }
-                'r' -> { chars.append('\r'); index += 2 }
-                't' -> { chars.append('\t'); index += 2 }
-                else -> { chars.append(escaped); index += 2 }
+                jsonDepth = 0
+                inString = false
+                escaped = false
+                return
             }
+            if ("<think>".startsWith(candidate, true) || "</think>".startsWith(candidate, true)) return
+            // Flush one literal character, then reconsider the bounded suffix for overlapping tags.
+            pendingTag.clear()
+            consumeOutside(candidate.first(), events)
+            candidate.drop(1).forEach { consumeRaw(it, events, emittedBeforeFeed) }
+            return
         }
-
-        return Triple(chars.toString(), false, index)
+        if (char == '<') pendingTag.append(char) else consumeOutside(char, events)
     }
 
-    /**
-     * 找到包含指定位置的 JSON 对象的边界
-     * @return Pair(起始位置, 结束位置)
-     */
-    private fun findObjectBounds(text: String, position: Int): Pair<Int, Int> {
-        val stack = mutableListOf<Int>()
-        var targetStart = -1
-        var inString = false
-        var escaped = false
+    private fun consumeOutside(char: Char, events: MutableList<StreamEvent>) {
+        if (thoughtDepth == 0) appendVisible(char, events)
+        when (char) {
+            '{', '[' -> jsonDepth++
+            '}', ']' -> jsonDepth = (jsonDepth - 1).coerceAtLeast(0)
+            '"' -> if (jsonDepth > 0) inString = true
+        }
+    }
 
-        for (index in text.indices) {
-            if (index == position) {
-                targetStart = stack.lastOrNull() ?: -1
-            }
+    private fun resetProjection() {
+        projection.reset()
+        prefixPhase = 0
+        fenceTicks = 0
+        fenceLanguage.clear()
+    }
 
-            if (inString) {
-                if (escaped) {
-                    escaped = false
-                } else when (text[index]) {
-                    '\\' -> escaped = true
-                    '"' -> inString = false
+    /** Classify only the bounded initial fence/language; prose stays hidden until a thought boundary. */
+    private fun appendVisible(char: Char, events: MutableList<StreamEvent>) {
+        when (prefixPhase) {
+            3 -> projection.feed(char, events)
+            4 -> Unit
+            0 -> when {
+                char.isWhitespace() || char == '﻿' -> Unit
+                char == '{' || char == '[' -> {
+                    prefixPhase = 3
+                    projection.feed(char, events)
                 }
-                continue
+                char == '`' -> { prefixPhase = 1; fenceTicks = 1 }
+                else -> prefixPhase = 4
             }
+            1 -> {
+                if (char != '`') prefixPhase = 4
+                else if (++fenceTicks == 3) { prefixPhase = 2; fenceLanguage.clear() }
+            }
+            2 -> {
+                val language = fenceLanguage.toString()
+                val complete = language.isEmpty() || language == "json" || language == "ndjson"
+                if (complete && (char.isWhitespace() || char == '{' || char == '[' || char == '`')) {
+                    prefixPhase = 0
+                    appendVisible(char, events)
+                } else {
+                    fenceLanguage.append(char.lowercaseChar())
+                    val word = fenceLanguage.toString()
+                    if (!"json".startsWith(word) && !"ndjson".startsWith(word)) prefixPhase = 4
+                }
+            }
+        }
+    }
 
-            when (text[index]) {
-                '"' -> inString = true
-                '{' -> stack.add(index)
-                '}' -> {
-                    if (stack.isNotEmpty()) {
-                        val start = stack.removeAt(stack.lastIndex)
-                        if (start == targetStart) {
-                            return Pair(start, index + 1)
+    private class JsonProjection(private val chunkSize: Int) {
+        private class Frame {
+            var expectingKey = true
+            var awaitingValue = false
+            var key: String? = null
+            var index = -1
+            var speaker: String? = null
+            var message: JsonString? = null
+            var thought: JsonString? = null
+            var admitted: Boolean? = null
+            var emittedMessage = 0
+            var emittedThought = 0
+        }
+
+        private class JsonString {
+            private val decoded = StringBuilder()
+            private var escape = false
+            private var unicode: StringBuilder? = null
+            private var first = -1
+            private var last = 0
+
+            fun canClose(): Boolean = !escape && unicode == null
+            fun append(char: Char) {
+                val digits = unicode
+                if (digits != null) {
+                    digits.append(char)
+                    if (digits.length == 4) {
+                        appendDecoded(digits.toString().toIntOrNull(16)?.toChar() ?: '�')
+                        unicode = null
+                    }
+                } else if (escape) {
+                    escape = false
+                    if (char == 'u') unicode = StringBuilder()
+                    else appendDecoded(when (char) {
+                        'b' -> '\b'; 'f' -> '\u000C'; 'n' -> '\n'; 'r' -> '\r'; 't' -> '\t'
+                        else -> char
+                    })
+                } else if (char == '\\') escape = true
+                else appendDecoded(char)
+            }
+            private fun appendDecoded(char: Char) {
+                decoded.append(char)
+                if (!char.isWhitespace()) {
+                    if (first < 0) first = decoded.lastIndex
+                    last = decoded.length
+                }
+            }
+            fun text(): String = decoded.toString()
+            fun length(): Int = if (first < 0) 0 else last - first
+            fun slice(start: Int, end: Int = length()): String =
+                if (first < 0 || start >= end) "" else decoded.substring(first + start, first + end)
+        }
+
+        private val containers = mutableListOf<Frame?>()
+        private var nextIndex = 0
+        private var previousSpeaker: String? = null
+        private var string: JsonString? = null
+        private var stringFrame: Frame? = null
+        private var stringKey: String? = null
+        private var readingKey = false
+
+        fun reset() {
+            containers.clear()
+            nextIndex = 0
+            previousSpeaker = null
+            string = null
+            stringFrame = null
+            stringKey = null
+            readingKey = false
+        }
+
+        fun feed(char: Char, events: MutableList<StreamEvent>) {
+            val active = string
+            if (active != null) {
+                if (char == '"' && active.canClose()) finishString(events)
+                else {
+                    active.append(char)
+                    if (!readingKey && stringKey in FIELDS) project(stringFrame, events)
+                }
+                return
+            }
+            val frame = containers.lastOrNull()
+            when (char) {
+                '"' -> {
+                    string = JsonString()
+                    stringFrame = frame
+                    readingKey = frame?.expectingKey == true
+                    stringKey = if (readingKey) null else frame?.key
+                    if (!readingKey && frame?.awaitingValue == true) {
+                        when (stringKey) {
+                            "speaker" -> if (frame.index < 0) frame.index = nextIndex++
+                            "message" -> if (frame.message == null) frame.message = string
+                            "inner_thought" -> if (frame.thought == null) frame.thought = string
                         }
                     }
                 }
+                '{', '[' -> {
+                    if (frame?.awaitingValue == true) {
+                        frame.awaitingValue = false
+                        frame.expectingKey = true
+                        frame.key = null
+                    }
+                    containers += if (char == '{') Frame() else null
+                }
+                '}', ']' -> if (containers.isNotEmpty()) containers.removeAt(containers.lastIndex)
+                ',' -> if (frame != null) {
+                    frame.expectingKey = true
+                    frame.awaitingValue = false
+                    frame.key = null
+                }
+                else -> if (frame?.awaitingValue == true && !char.isWhitespace() && char != ':') {
+                    frame.awaitingValue = false
+                    frame.expectingKey = true
+                    frame.key = null
+                }
             }
         }
 
-        return if (targetStart >= 0) {
-            Pair(targetStart, text.length)
-        } else {
-            Pair(0, text.length)
+        private fun finishString(events: MutableList<StreamEvent>) {
+            val value = string ?: return
+            val frame = stringFrame
+            if (frame != null) {
+                if (readingKey) {
+                    frame.key = value.text()
+                    frame.expectingKey = false
+                    frame.awaitingValue = true
+                } else {
+                    if (stringKey == "speaker" && frame.speaker == null) frame.speaker = value.text().trim()
+                    frame.expectingKey = true
+                    frame.awaitingValue = false
+                    frame.key = null
+                    project(frame, events)
+                }
+            }
+            string = null
+            stringFrame = null
+            stringKey = null
+            readingKey = false
+        }
+
+        private fun project(frame: Frame?, events: MutableList<StreamEvent>) {
+            if (frame == null || frame.index < 0) return
+            val speaker = frame.speaker?.takeIf(String::isNotBlank) ?: return
+            val message = frame.message?.takeIf { it.length() > 0 } ?: return
+            if (frame.admitted == null) {
+                frame.admitted = previousSpeaker != speaker
+                previousSpeaker = speaker
+            }
+            if (frame.admitted != true) return
+            val role = if (speaker == "旁白" || speaker == "场景提示") "scene" else "assistant"
+            if (message.length() > frame.emittedMessage) {
+                emit(frame.index, speaker, role, "message", message.slice(frame.emittedMessage), events)
+                frame.emittedMessage = message.length()
+            }
+            val thought = frame.thought ?: return
+            // Only inspect the bounded thought prefix, even if a model ignores its length limit.
+            val limited = InnerThoughtLimit.truncate(thought.slice(0, minOf(thought.length(), 50)))
+            if (limited.length > frame.emittedThought) {
+                emit(frame.index, speaker, role, "inner_thought", limited.substring(frame.emittedThought), events)
+                frame.emittedThought = limited.length
+            }
+        }
+
+        private fun emit(index: Int, speaker: String, role: String, field: String, text: String, events: MutableList<StreamEvent>) {
+            var offset = 0
+            val previous = events.lastOrNull()
+            if (previous != null && previous.index == index && previous.field == field && previous.text.length < chunkSize) {
+                val take = minOf(chunkSize - previous.text.length, text.length)
+                events[events.lastIndex] = previous.copy(text = previous.text + text.substring(0, take))
+                offset = take
+            }
+            while (offset < text.length) {
+                val end = minOf(offset + chunkSize, text.length)
+                events += StreamEvent(index, speaker, role, field, text.substring(offset, end))
+                offset = end
+            }
+        }
+
+        private companion object {
+            val FIELDS = setOf("speaker", "message", "inner_thought")
         }
     }
-
-    private data class ProjectedMessage(
-        val index: Int,
-        val speaker: String,
-        val message: String,
-        val innerThought: String
-    )
 }
 
-/**
- * 流式事件
- */
 @Serializable
 data class StreamEvent(
     val index: Int,

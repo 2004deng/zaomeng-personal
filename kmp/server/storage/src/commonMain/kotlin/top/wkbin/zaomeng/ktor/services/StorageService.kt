@@ -59,6 +59,27 @@ class StorageService(
         return WRITE_LOCKS[index]
     }
 
+    private fun parsedFileMutationStripe(path: Path): Int {
+        val key = path.normalized().toString().replace('\\', '/')
+        return (key.hashCode() and Int.MAX_VALUE) % PARSED_FILE_MUTATION_LOCKS.size
+    }
+
+    private fun <T> withAllParsedFileMutationLocks(index: Int = 0, block: () -> T): T {
+        if (index == PARSED_FILE_MUTATION_LOCKS.size) return block()
+        return PARSED_FILE_MUTATION_LOCKS[index].withLock {
+            withAllParsedFileMutationLocks(index + 1, block)
+        }
+    }
+
+    /** Parsed-file revision combines backend metadata with a bounded process-local mutation generation. */
+    fun parsedFileVersion(path: Path): String {
+        val stripe = parsedFileMutationStripe(path)
+        return PARSED_FILE_MUTATION_LOCKS[stripe].withLock {
+            listOf(store.fileVersion(path).orEmpty(), PARSED_FILE_MUTATION_GENERATIONS[stripe].toString())
+                .joinToString(":")
+        }
+    }
+
     val transcriptReader: SessionTranscriptReader by lazy { SessionTranscriptReader(this) }
 
     internal fun <T> withSessionManifestLock(runId: String, sessionId: String, block: () -> T): T {
@@ -119,8 +140,14 @@ class StorageService(
     }
 
     private fun writeBytesLocked(target: Path, bytes: ByteArray) {
-        val mtime = nowEpochMillis()
-        store.writeBytes(target, bytes, mtime)
+        val stripe = parsedFileMutationStripe(target)
+        val mtime = PARSED_FILE_MUTATION_LOCKS[stripe].withLock {
+            val writtenAt = nowEpochMillis()
+            store.writeBytes(target, bytes, writtenAt)
+            PARSED_FILE_MUTATION_GENERATIONS[stripe]++
+            writtenAt
+        }
+        // A successful document write invalidates parsed caches even if domain synchronization fails.
         domain?.onWrite(target, bytes, mtime)
         sessionManifestCacheLock.withLock { sessionManifestCache.remove(target.toString()) }
     }
@@ -187,7 +214,11 @@ class StorageService(
     fun deleteFile(path: Path) {
         // 与写入共用同一把路径分片锁：否则「删除后 manifest 被写回」会留下幽灵文件/实体行。
         lockFor(path).withLock {
-            store.deleteFile(path)
+            val stripe = parsedFileMutationStripe(path)
+            PARSED_FILE_MUTATION_LOCKS[stripe].withLock {
+                store.deleteFile(path)
+                PARSED_FILE_MUTATION_GENERATIONS[stripe]++
+            }
             domain?.onDelete(path)
             sessionManifestCacheLock.withLock { sessionManifestCache.remove(path.toString()) }
         }
@@ -205,7 +236,12 @@ class StorageService(
     }
 
     private fun deleteRecursivelyLocked(path: Path) {
-        store.deleteRecursively(path)
+        withAllParsedFileMutationLocks {
+            store.deleteRecursively(path)
+            for (index in PARSED_FILE_MUTATION_GENERATIONS.indices) {
+                PARSED_FILE_MUTATION_GENERATIONS[index]++
+            }
+        }
         domain?.onDelete(path)
         val key = path.toString().replace('\\', '/')
         val prefix = key.trimEnd('/') + "/"
@@ -229,7 +265,15 @@ class StorageService(
     fun fileSize(path: Path): Long = store.fileSize(path)
 
     fun rename(source: Path, target: Path): Boolean {
-        val renamed = store.rename(source, target)
+        val renamed = withAllParsedFileMutationLocks {
+            val didRename = store.rename(source, target)
+            if (didRename) {
+                for (index in PARSED_FILE_MUTATION_GENERATIONS.indices) {
+                    PARSED_FILE_MUTATION_GENERATIONS[index]++
+                }
+            }
+            didRename
+        }
         if (renamed) {
             sessionManifestCacheLock.withLock {
                 sessionManifestCache.remove(source.toString())
@@ -602,6 +646,8 @@ class StorageService(
         const val ARCHIVED_USER_COUNT = "transcript_archived_user_count"
         /** 同进程所有 StorageService 实例共享路径锁；不承诺跨进程互斥。 */
         private val WRITE_LOCKS = Array(64) { SimpleLock() }
+        private val PARSED_FILE_MUTATION_LOCKS = Array(64) { SimpleLock() }
+        private val PARSED_FILE_MUTATION_GENERATIONS = LongArray(64)
         private const val MAX_CACHED_SESSION_MANIFESTS = 32
         private const val TRANSCRIPT_RECENT_TARGET = 80
         private const val TRANSCRIPT_ROLLOVER_THRESHOLD = 120

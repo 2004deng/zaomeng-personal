@@ -55,16 +55,16 @@ class DialoguePayloadBuilder(
      * persona/关系/world_memory 等只在导入/编辑时变化，文件未变则复用解析结果，避免每回复重复读+解析。
      */
     private companion object {
-        private data class CachedFile(val mtime: Long, val revision: String, val value: Any?)
+        private data class CachedFile(val version: String, val revision: String, val value: Any?)
         private const val MAX_CACHED_FILES = 64
         private val fileCache = LinkedHashMap<String, CachedFile>()
         private val fileCacheLock = SimpleLock()
 
         /** 文件未变时复用解析结果，否则重新加载并更新缓存。 */
-        fun <T> cachedFileResult(key: String, mtime: Long, revision: String = "", loader: () -> T): T {
+        fun <T> cachedFileResult(key: String, version: String, revision: String = "", loader: () -> T): T {
             val cached = fileCacheLock.withLock {
                 val entry = fileCache.remove(key)
-                if (entry != null && entry.mtime == mtime && entry.revision == revision) {
+                if (entry != null && entry.version == version && entry.revision == revision) {
                     fileCache[key] = entry
                     entry.value
                 } else {
@@ -78,7 +78,7 @@ class DialoguePayloadBuilder(
             val loaded = loader()
             fileCacheLock.withLock {
                 fileCache.remove(key)
-                fileCache[key] = CachedFile(mtime, revision, loaded)
+                fileCache[key] = CachedFile(version, revision, loaded)
                 if (fileCache.size > MAX_CACHED_FILES) {
                     fileCache.remove(fileCache.keys.first())
                 }
@@ -308,7 +308,7 @@ class DialoguePayloadBuilder(
         (value as? Map<*, *>)?.mapKeys { it.key.toString() } ?: emptyMap()
 
     /** 读取人物档案 PROFILE.md 并解析为 Map（对齐 PersonaService.loadProfile 的解析顺序；按 mtime 缓存）。 */
-    private fun parsePersonaFile(file: Path): Map<String, Any?> = cachedFileResult(file.toString(), storage.lastModifiedMillis(file)) {
+    private fun parsePersonaFile(file: Path): Map<String, Any?> = cachedFileResult(file.toString(), storage.parsedFileVersion(file)) {
         parsePersonaFileUncached(file)
     }
 
@@ -494,7 +494,7 @@ class DialoguePayloadBuilder(
                 }
             }
         }
-        val text = file?.let { cachedFileResult(it.toString(), storage.lastModifiedMillis(it)) {
+        val text = file?.let { cachedFileResult(it.toString(), storage.parsedFileVersion(it)) {
             runCatching { storage.readText(it) }.getOrNull().orEmpty()
         } }.orEmpty()
         // 去掉 front-matter 与 mermaid 图，保留正文段落
@@ -513,7 +513,7 @@ class DialoguePayloadBuilder(
         val file = storage.getRunDirectory(runId) / "world_memory.json"
         if (!storage.isFile(file)) return emptyList()
         // 按 mtime 缓存解析+排序结果（world_memory 只在写入时变化）
-        val facts = cachedFileResult(file.toString(), storage.lastModifiedMillis(file)) {
+        val facts = cachedFileResult(file.toString(), storage.parsedFileVersion(file)) {
             loadWorldFactsUncached(file)
         }
         return filterWorldFactsForSession(runId, facts, session)
@@ -904,7 +904,7 @@ class DialoguePayloadBuilder(
             val loreRevision = runManifest[SillyTavernImport.REVISION_FIELD]?.jsonPrimitive?.contentOrNull.orEmpty()
             val storedCard = async(platformIoDispatcher) {
                 if (storage.isFile(cardFile)) {
-                    cachedFileResult(cardFile.toString(), storage.lastModifiedMillis(cardFile), loreRevision) {
+                    cachedFileResult(cardFile.toString(), storage.parsedFileVersion(cardFile), loreRevision) {
                         runCatching { SillyTavernImport.parseCard(storage.readBytes(cardFile), stored = true) }.getOrNull()
                     }
                 } else null
@@ -935,7 +935,7 @@ class DialoguePayloadBuilder(
                 val worldFile = root / SillyTavernImport.WORLD_BOOK
                 val card = storedCard.await()
                 val standalone = if (storage.isFile(worldFile)) {
-                    cachedFileResult(worldFile.toString(), storage.lastModifiedMillis(worldFile), loreRevision) {
+                    cachedFileResult(worldFile.toString(), storage.parsedFileVersion(worldFile), loreRevision) {
                         runCatching {
                             Json.parseToJsonElement(storage.readText(worldFile)).jsonObject.also { SillyTavernImport.loreEntries(it) }
                         }.getOrNull()

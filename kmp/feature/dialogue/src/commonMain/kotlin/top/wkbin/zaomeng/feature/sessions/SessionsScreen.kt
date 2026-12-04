@@ -21,15 +21,18 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -180,9 +183,6 @@ fun SessionsScreen(
         pendingDeletion?.let { pending ->
             if (visibleSessions.none { it.key == pending.key }) pendingDeletion = null
         }
-    }
-    LaunchedEffect(lazySessions.itemCount) {
-        viewModel.ensureAvatars(visibleSessions)
     }
 
     var showSessionActions by remember { mutableStateOf(false) }
@@ -352,6 +352,7 @@ fun SessionsScreen(
                 onSelectSort = viewModel::selectSort,
                 onDismissError = viewModel::clearError,
                 onRetry = lazySessions::retry,
+                onEnsureAvatars = viewModel::ensureAvatars,
                 contentPadding = scope.contentPadding,
                 modifier = Modifier.couiPageScroll(scope).topAppBarSearchResults(searchState),
             )
@@ -475,10 +476,20 @@ private fun SessionsContent(
     onSelectSort: (SessionsSort) -> Unit,
     onDismissError: () -> Unit,
     onRetry: () -> Unit,
+    onEnsureAvatars: (List<DialogueSessionDto>) -> Unit,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
 ) {
     val runsById = remember(state.runs) { state.runs.associateBy(RunManifestDto::runId) }
+    val gridState = rememberLazyGridState()
+    val sessionsByKey = remember(visibleSessions) { visibleSessions.associateBy(DialogueSessionDto::key) }
+    LaunchedEffect(gridState, sessionsByKey) {
+        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.map { it.key } }
+            .collect { keys -> onEnsureAvatars(keys.mapNotNull { sessionsByKey[it] }) }
+    }
+    DisposableEffect(Unit) {
+        onDispose { onEnsureAvatars(emptyList()) }
+    }
     val refreshState = lazySessions.loadState.refresh
     val appendState = lazySessions.loadState.append
     val initialLoading = refreshState is LoadState.Loading && lazySessions.itemCount == 0
@@ -487,6 +498,7 @@ private fun SessionsContent(
         appendState.endOfPaginationReached
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 380.dp),
+        state = gridState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = 16.dp,
@@ -809,7 +821,7 @@ private fun ParticipantAvatarStack(
     avatarBytes: Map<String, ByteArray>,
     modifier: Modifier = Modifier,
 ) {
-    val visibleParticipants = participants.filter(String::isNotBlank).take(5)
+    val visibleParticipants = participants.filter(String::isNotBlank).take(SESSION_AVATAR_LIMIT)
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(4.dp),

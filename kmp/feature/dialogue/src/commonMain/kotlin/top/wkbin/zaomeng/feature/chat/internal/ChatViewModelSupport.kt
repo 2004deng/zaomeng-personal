@@ -52,9 +52,8 @@ internal fun committedAppend(
 }
 
 /**
- * 按 turn_id 幂等合并 transcript：append 中已存在于 base 的条目替换而非重复追加。
- * 断连重试 / 失败恢复时，base 可能已经包含部分或全部本轮条目（本地已拼过、服务端已提交），
- * 直接 `base + append` 会把整段历史重复一遍；按 turn_id 去重后天然幂等。
+ * 幂等合并 transcript：非空 turn_id 按整轮替换；缺 turn_id 但有 seq 的消息按序号替换重叠项。
+ * 纯 legacy 条目（无 turn_id、无 seq）没有可靠身份，保持追加，不按内容去重。
  */
 internal fun mergeTranscript(
     base: List<TranscriptItemDto>,
@@ -62,8 +61,14 @@ internal fun mergeTranscript(
 ): List<TranscriptItemDto> {
     if (append.isEmpty()) return base
     val appendedTurnIds = append.map { it.turnId }.filter { it.isNotBlank() }.toSet()
-    if (appendedTurnIds.isEmpty()) return base + append
-    return base.filterNot { it.turnId in appendedTurnIds } + append
+    val appendedSeqs = append.mapNotNull { item ->
+        item.seq.takeIf { item.turnId.isBlank() && it >= 0 }
+    }.toSet()
+    if (appendedTurnIds.isEmpty() && appendedSeqs.isEmpty()) return base + append
+    return base.filterNot { item ->
+        item.turnId in appendedTurnIds ||
+            (item.turnId.isBlank() && item.seq in appendedSeqs)
+    } + append
 }
 
 internal fun resolveEarlierOffset(nextOffset: Int?, loadedCount: Int): Int =

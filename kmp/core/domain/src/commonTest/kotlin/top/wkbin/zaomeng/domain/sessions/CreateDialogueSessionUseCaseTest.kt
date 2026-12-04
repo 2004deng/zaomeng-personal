@@ -6,6 +6,7 @@ import top.wkbin.zaomeng.data.api.DeleteStatusDto
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertSame
 
 class CreateDialogueSessionUseCaseTest {
     @Test
@@ -48,6 +49,43 @@ class CreateDialogueSessionUseCaseTest {
         )
 
         assertEquals("recovered", result.sessionId)
+    }
+
+    @Test
+    fun `does not recover an existing session when initial listing failed`() = runTest {
+        val existing = DialogueSessionDto(
+            sessionId = "existing",
+            runId = "run-1",
+            mode = "observe",
+            participants = listOf("林冲"),
+        )
+        val failure = IllegalStateException("creation failed")
+        val gateway = FakeCreateDialogueSessionGateway(
+            sessionsByCall = listOf(listOf(existing)),
+            createFailure = failure,
+            initialListFailure = IllegalStateException("list unavailable"),
+        )
+
+        val actual = assertFailsWith<IllegalStateException> {
+            CreateDialogueSessionUseCase(gateway)(
+                CreateDialogueSessionCommand("run-1", "observe", listOf("林冲")),
+            )
+        }
+
+        assertSame(failure, actual)
+    }
+
+    @Test
+    fun `still creates a session when initial listing is unavailable`() = runTest {
+        val gateway = FakeCreateDialogueSessionGateway(
+            initialListFailure = IllegalStateException("list unavailable"),
+        )
+
+        val created = CreateDialogueSessionUseCase(gateway)(
+            CreateDialogueSessionCommand("run-1", "observe", listOf("林冲")),
+        )
+
+        assertEquals("created", created.sessionId)
     }
 
     @Test
@@ -96,12 +134,16 @@ class CreateDialogueSessionUseCaseTest {
 private class FakeCreateDialogueSessionGateway(
     private val sessionsByCall: List<List<DialogueSessionDto>> = listOf(emptyList()),
     private val createFailure: Throwable? = null,
+    private val initialListFailure: Throwable? = null,
 ) : CreateDialogueSessionGateway {
     private var listCall = 0
     var createdCommand: CreateDialogueSessionCommand? = null
 
-    override suspend fun listSessions(runId: String?): List<DialogueSessionDto> =
-        sessionsByCall.getOrElse(listCall++) { sessionsByCall.lastOrNull().orEmpty() }
+    override suspend fun listSessions(runId: String?): List<DialogueSessionDto> {
+        val call = listCall++
+        if (call == 0) initialListFailure?.let { throw it }
+        return sessionsByCall.getOrElse(call) { sessionsByCall.lastOrNull().orEmpty() }
+    }
 
     override suspend fun createSession(command: CreateDialogueSessionCommand): DialogueSessionDto {
         createdCommand = command
