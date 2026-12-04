@@ -236,24 +236,22 @@ fun ModelProfileEditorScreen(
                                     else -> null
                                 },
                             )
-                            if (state.provider != "ollama") {
-                                EditorField(
-                                    value = state.apiKey,
-                                    onValueChange = viewModel::updateApiKey,
-                                    label = "API Key",
-                                    placeholder = if (state.apiKeyConfigured) "已保存；留空继续沿用" else "输入模型服务密钥",
-                                    supportingText = "公开模型列表可留空直接拉取。",
-                                    password = !showApiKey,
-                                    trailingIcon = {
-                                        IconButton(onClick = { showApiKey = !showApiKey }) {
-                                            Icon(
-                                                if (showApiKey) COUIIcons.Hide else COUIIcons.Show,
-                                                if (showApiKey) "隐藏 API Key" else "显示 API Key",
-                                            )
-                                        }
-                                    },
-                                )
-                            }
+                            EditorField(
+                                value = state.apiKey,
+                                onValueChange = viewModel::updateApiKey,
+                                label = if (state.provider == "ollama") "API Key（可选）" else "API Key",
+                                placeholder = if (state.apiKeyConfigured) "已保存；同一接口留空沿用" else "输入模型服务密钥",
+                                supportingText = if (state.provider == "ollama") "无需鉴权可留空；鉴权代理请填写密钥。" else "公开模型列表可留空拉取；变更接口地址后请重新填写密钥。",
+                                password = !showApiKey,
+                                trailingIcon = {
+                                    IconButton(onClick = { showApiKey = !showApiKey }) {
+                                        Icon(
+                                            if (showApiKey) COUIIcons.Hide else COUIIcons.Show,
+                                            if (showApiKey) "隐藏 API Key" else "显示 API Key",
+                                        )
+                                    }
+                                },
+                            )
                             val needsDiscovery = canDiscoverModels && catalog?.models.orEmpty().isEmpty() &&
                                 state.discoveredModels.isEmpty()
                             val modelTitle = catalog?.models?.firstOrNull { it.id == state.model }?.title

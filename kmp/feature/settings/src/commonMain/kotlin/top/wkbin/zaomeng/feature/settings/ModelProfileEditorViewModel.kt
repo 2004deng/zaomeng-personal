@@ -79,6 +79,20 @@ data class EditorSnapshot(
     val responseFormatMode: String,
 )
 
+private data class CapabilityDetectionInputs(
+    val provider: String,
+    val model: String,
+    val baseUrl: String,
+    val apiKey: String,
+    val maxTokens: String,
+    val temperature: String,
+    val requestTimeoutSeconds: String,
+    val reasoningEffort: String,
+    val tokenParameter: String,
+    val responseFormatMode: String,
+    val profileId: String,
+)
+
 class ModelProfileEditorViewModel(
     private val repository: ModelSettingsRepository,
     private val requestedProfileId: String,
@@ -86,6 +100,9 @@ class ModelProfileEditorViewModel(
     private val mutableState = MutableStateFlow(ModelProfileEditorUiState())
     val state: StateFlow<ModelProfileEditorUiState> = mutableState.asStateFlow()
     private var modelDiscoveryJob: Job? = null
+    private var capabilityDetectionJob: Job? = null
+    private var capabilityDetectionGeneration = 0L
+    private var capabilityReportInputs: CapabilityDetectionInputs? = null
 
     init {
         load()
@@ -209,46 +226,58 @@ class ModelProfileEditorViewModel(
 
     fun detectCapabilities() {
         val request = validatedRequest() ?: return
-        viewModelScope.launch {
-            mutableState.update { it.copy(detecting = true, capabilityReport = null, error = "", message = "") }
+        val inputs = state.value.capabilityDetectionInputs()
+        val detectionRequest = request.toCapabilityTestRequest()
+        capabilityDetectionJob?.cancel()
+        val generation = ++capabilityDetectionGeneration
+        capabilityReportInputs = null
+        mutableState.update { it.copy(detecting = true, capabilityReport = null, error = "", message = "") }
+        capabilityDetectionJob = viewModelScope.launch {
             try {
-                val report = repository.detectModelCapabilities(
-                    TestModelSettingsRequest(
-                        provider = request.provider,
-                        model = request.model,
-                        baseUrl = request.baseUrl,
-                        apiKey = request.apiKey,
-                        maxTokens = request.maxTokens,
-                        temperature = request.temperature,
-                        reasoningEffort = request.reasoningEffort,
-                        tokenParameter = request.tokenParameter,
-                        requestTimeoutSeconds = request.requestTimeoutSeconds,
-                        responseFormatMode = request.responseFormatMode,
-                        profileId = request.profileId,
-                    ),
-                )
-                mutableState.update {
-                    it.copy(
-                        detecting = false,
-                        capabilityReport = report,
-                        message = if (report.ok) {
-                            "模型能力检测完成；检查结果后可选择应用推荐配置。"
-                        } else {
-                            "检测完成，但未能确认核心能力；当前配置未更改，请检查警告。"
-                        },
-                    )
+                val report = repository.detectModelCapabilities(detectionRequest)
+                if (!isCurrentCapabilityDetection(generation, inputs)) return@launch
+                var accepted = false
+                mutableState.update { current ->
+                    if (generation != capabilityDetectionGeneration || inputs != current.capabilityDetectionInputs()) {
+                        current
+                    } else {
+                        accepted = true
+                        current.copy(
+                            detecting = false,
+                            capabilityReport = report,
+                            message = if (report.ok) {
+                                "模型能力检测完成；检查结果后可选择应用推荐配置。"
+                            } else {
+                                "检测完成，但未能确认核心能力；当前配置未更改，请检查警告。"
+                            },
+                        )
+                    }
+                }
+                if (accepted && isCurrentCapabilityDetection(generation, inputs)) {
+                    capabilityReportInputs = inputs
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                mutableState.update { it.copy(detecting = false, error = error.message ?: "模型能力检测失败。") }
+                if (!isCurrentCapabilityDetection(generation, inputs)) return@launch
+                mutableState.update { current ->
+                    if (generation != capabilityDetectionGeneration || inputs != current.capabilityDetectionInputs()) {
+                        current
+                    } else {
+                        current.copy(detecting = false, error = error.message ?: "模型能力检测失败。")
+                    }
+                }
             }
         }
     }
 
     fun applyCapabilityRecommendation() {
+        var appliedInputs: CapabilityDetectionInputs? = null
         mutableState.update { current ->
             val report = current.capabilityReport?.takeIf { it.ok } ?: return@update current
+            if (capabilityReportInputs != current.capabilityDetectionInputs()) {
+                return@update current.copy(capabilityReport = null, detecting = false, message = "")
+            }
             current.copy(
                 maxTokens = report.recommendedMaxTokens.toString(),
                 reasoningEffort = normalizedReasoningEffort(
@@ -261,8 +290,9 @@ class ModelProfileEditorViewModel(
                 responseFormatMode = report.recommendedResponseFormatMode,
                 error = "",
                 message = "已应用检测建议，保存后生效。",
-            )
+            ).also { appliedInputs = it.capabilityDetectionInputs() }
         }
+        appliedInputs?.let { capabilityReportInputs = it }
     }
 
     fun save() {
@@ -368,8 +398,10 @@ class ModelProfileEditorViewModel(
         val updated = previous.transform()
         val serviceChanged = previous.baseUrl != updated.baseUrl || previous.apiKey != updated.apiKey ||
             previous.provider != updated.provider
+        val capabilityInputsChanged = previous.capabilityDetectionInputs() != updated.capabilityDetectionInputs()
         if (serviceChanged) modelDiscoveryJob?.cancel()
-        mutableState.value = if (serviceChanged) {
+        if (capabilityInputsChanged) invalidateCapabilityDetection()
+        val next = if (serviceChanged) {
             updated.copy(
                 error = "", message = "", discoveringModels = false,
                 discoveredModels = emptyList(), modelDiscoveryError = "",
@@ -377,8 +409,51 @@ class ModelProfileEditorViewModel(
         } else {
             updated.copy(error = "", message = "")
         }
+        mutableState.value = if (capabilityInputsChanged) {
+            next.copy(detecting = false, capabilityReport = null)
+        } else {
+            next
+        }
     }
+
+    private fun invalidateCapabilityDetection() {
+        capabilityDetectionGeneration++
+        capabilityDetectionJob?.cancel()
+        capabilityDetectionJob = null
+        capabilityReportInputs = null
+    }
+
+    private fun isCurrentCapabilityDetection(generation: Long, inputs: CapabilityDetectionInputs): Boolean =
+        generation == capabilityDetectionGeneration && inputs == state.value.capabilityDetectionInputs()
 }
+
+private fun ModelProfileEditorUiState.capabilityDetectionInputs() = CapabilityDetectionInputs(
+    provider = provider,
+    model = model,
+    baseUrl = baseUrl,
+    apiKey = apiKey,
+    maxTokens = maxTokens,
+    temperature = temperature,
+    requestTimeoutSeconds = requestTimeoutSeconds,
+    reasoningEffort = reasoningEffort,
+    tokenParameter = tokenParameter,
+    responseFormatMode = responseFormatMode,
+    profileId = profileId,
+)
+
+private fun SaveModelSettingsRequest.toCapabilityTestRequest() = TestModelSettingsRequest(
+    provider = provider,
+    model = model,
+    baseUrl = baseUrl,
+    apiKey = apiKey,
+    maxTokens = maxTokens,
+    temperature = temperature,
+    reasoningEffort = reasoningEffort,
+    tokenParameter = tokenParameter,
+    requestTimeoutSeconds = requestTimeoutSeconds,
+    responseFormatMode = responseFormatMode,
+    profileId = profileId,
+)
 
 private fun ModelProfileDto.toEditorState(activeProfileId: String, profileCount: Int): ModelProfileEditorUiState =
     ModelProfileEditorUiState(
@@ -431,7 +506,7 @@ fun modelReasoningEfforts(
         provider == "openai-compatible" &&
         normalizedModel.startsWith("step-")
     ) {
-        return if (normalizedModel == "step-3.5-flash-2603") {
+        return if (normalizedModel.startsWith("step-3.5-flash")) {
             listOf("auto", "low", "high")
         } else {
             listOf("auto", "low", "medium", "high")
@@ -469,8 +544,7 @@ fun modelReasoningEfforts(
     }
     if (
         provider == "openai-compatible" &&
-        baseUrl.contains("dashscope.aliyuncs.com", ignoreCase = true) &&
-        normalizedModel.startsWith("qwen")
+        modelRequestConstraints(baseUrl, model).supportsEnableThinking
     ) {
         return listOf("auto", "off")
     }

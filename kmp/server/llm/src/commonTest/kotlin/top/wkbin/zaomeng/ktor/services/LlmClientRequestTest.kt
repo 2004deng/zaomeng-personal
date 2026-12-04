@@ -14,6 +14,39 @@ import kotlin.test.assertTrue
 
 class LlmClientRequestTest {
     @Test
+    fun dashScopeOffUsesEnableThinkingWithoutAddingItToOtherProviders() {
+        val profile = mapOf(
+            "provider" to "openai-compatible", "base_url" to "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "model" to "qwen-plus", "reasoning_effort" to "off",
+        )
+        val request = LlmClient.ChatCompletionRequest(
+            model = "qwen-plus", messages = listOf(LlmClient.ChatMessage("user", "test")),
+            enableThinking = LlmClient.resolveEnableThinking(profile),
+        )
+        val body = Json { explicitNulls = false }.encodeToString(request).let(Json::parseToJsonElement).jsonObject
+        assertEquals("false", body["enable_thinking"]?.jsonPrimitive?.content)
+        assertFalse(body.getValue("enable_thinking").jsonPrimitive.isString)
+        assertFalse("thinking" in body)
+        assertFalse("reasoning_effort" in body)
+        assertEquals(null, LlmClient.resolveEnableThinking(profile + ("reasoning_effort" to "auto")))
+        assertEquals(null, LlmClient.resolveEnableThinking(profile + ("model" to "qwen-max")))
+        assertEquals(null, LlmClient.resolveEnableThinking(profile + ("base_url" to "https://proxy.example/dashscope.aliyuncs.com")))
+        assertEquals(null, LlmClient.resolveEnableThinking(profile + ("provider" to "openai")))
+    }
+
+    @Test
+    fun stepReasoningStrengthIsForwardedWithoutAnUnsupportedOffValue() {
+        val profile = mapOf(
+            "provider" to "openai-compatible", "base_url" to "https://api.stepfun.com/v1",
+            "model" to "step-3.7-flash",
+        )
+        assertEquals(null to "high", LlmClient.resolveReasoningParams(profile + ("reasoning_effort" to "high")))
+        assertEquals(null to "low", LlmClient.resolveReasoningParams(profile + ("reasoning_effort" to "low")))
+        assertEquals(null to null, LlmClient.resolveReasoningParams(profile + ("reasoning_effort" to "off")))
+        assertEquals(null to null, LlmClient.resolveReasoningParams(profile + ("reasoning_effort" to "auto")))
+    }
+
+    @Test
     fun `profile temperature overrides task values and legacy defaults remain intact`() {
         assertEquals(0.2, LlmClient.resolveRequestTemperature(mapOf("temperature" to "0.2"), 0.9))
         assertEquals(0.0, LlmClient.resolveRequestTemperature(mapOf("temperature" to "0"), 0.9))

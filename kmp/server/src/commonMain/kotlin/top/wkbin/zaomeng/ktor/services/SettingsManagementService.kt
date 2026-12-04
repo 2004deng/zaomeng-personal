@@ -114,6 +114,13 @@ class SettingsManagementService(
 
         val previousProfile = profiles.firstOrNull { it.profileId == targetProfileId }
         val timeoutSeconds = resolveRequestTimeout(requestTimeoutSeconds, previousProfile?.requestTimeoutSeconds)
+        if (previousProfile != null && apiKey.isBlank() && modelApiKeyService.hasApiKey(targetProfileId)) {
+            val savedEndpoint = modelDiscoveryEndpoint(resolveProbeBaseUrl(previousProfile.provider.orEmpty(), previousProfile.baseUrl.orEmpty()))
+            val requestedEndpoint = modelDiscoveryEndpoint(resolveProbeBaseUrl(provider, baseUrl))
+            require(savedEndpoint == requestedEndpoint) {
+                "接口地址已变更，请重新填写 API Key 后保存。"
+            }
+        }
 
         val constraints = modelRequestConstraints(baseUrl, model)
         // 创建或更新 profile
@@ -141,12 +148,7 @@ class SettingsManagementService(
 
         // 保存 API 密钥到 Keystore
         if (apiKey.isNotBlank()) {
-            try {
-                modelApiKeyService.saveApiKey(targetProfileId, apiKey)
-                PlatformLog.d(TAG, "Saved API key for profile: $targetProfileId")
-            } catch (e: Exception) {
-                PlatformLog.e(TAG, "Failed to save API key: ${e.message}")
-            }
+            modelApiKeyService.saveApiKey(targetProfileId, apiKey)
         }
 
         // 创建新的设置对象
@@ -373,12 +375,11 @@ class SettingsManagementService(
         val explicit = requestedApiKey.trim()
         if (explicit.isNotBlank()) return explicit
         if (profileId.isBlank()) return ""
-        if (provider.trim().equals("ollama", ignoreCase = true)) return ""
         val savedProfile = storageService.readModelSettings()?.profiles
             ?.firstOrNull { it.profileId == profileId }
             ?: return ""
-        val savedEndpoint = modelDiscoveryEndpoint(savedProfile.baseUrl.orEmpty())
-        val requestedEndpoint = modelDiscoveryEndpoint(requestedBaseUrl)
+        val savedEndpoint = modelDiscoveryEndpoint(resolveProbeBaseUrl(savedProfile.provider.orEmpty(), savedProfile.baseUrl.orEmpty()))
+        val requestedEndpoint = modelDiscoveryEndpoint(resolveProbeBaseUrl(provider, requestedBaseUrl))
         if (savedEndpoint != requestedEndpoint) return ""
         return modelApiKeyService.getApiKey(profileId).orEmpty()
     }

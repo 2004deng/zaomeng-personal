@@ -7,6 +7,16 @@ import kotlin.test.assertTrue
 
 class ModelReasoningCapabilitiesTest {
     @Test
+    fun displayedControlsMatchTheImplementedProviderParameters() {
+        val dashscope = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        assertEquals(listOf("auto", "off"), modelReasoningEfforts("openai-compatible", dashscope, "qwen-plus"))
+        assertEquals(listOf("auto"), modelReasoningEfforts("openai-compatible", dashscope, "qwen-max"))
+        assertEquals(listOf("auto"), modelReasoningEfforts("openai-compatible", dashscope, "qwen-turbo"))
+        assertEquals(listOf("auto"), modelReasoningEfforts("openai-compatible", "https://proxy.example/dashscope.aliyuncs.com", "qwen-plus"))
+        assertEquals(listOf("auto", "low", "high"), modelReasoningEfforts("openai-compatible", "https://api.stepfun.com/v1", "step-3.5-flash"))
+    }
+
+    @Test
     fun capabilitiesAreModelSpecific() {
         assertEquals(
             listOf("auto", "off", "low", "medium", "high", "xhigh"),
@@ -25,7 +35,7 @@ class ModelReasoningCapabilitiesTest {
             ),
         )
         assertEquals(
-            listOf("auto", "low", "medium", "high"),
+            listOf("auto", "low", "high"),
             modelReasoningEfforts(
                 "openai-compatible",
                 "https://api.stepfun.com/v1",

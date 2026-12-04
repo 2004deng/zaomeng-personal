@@ -902,7 +902,7 @@ GET 可传 `session_id` 应用当前分支的事实纠错与来源可见性，�
 
 已验证的模型硬性限制优先于档案和任务默认值，按实际服务地址与精确模型 ID 匹配：日日新 `token.sensenova.cn` 的 `kimi-k3` 固定使用温度 `1.0`，保存和设置响应也返回该有效值；旧档案不必重新保存即可发出兼容请求。该平台的 `glm-5.3` 必须启用思考，旧值 `reasoning_effort=off` 按 `auto` 处理，实际请求发送 `thinking:{"type":"enabled"}`；设置界面不提供关闭选项。能力检测直接报告 `reasoning_off_status=unsupported`、`reasoning_off_supported=false`，不发送关闭探测、不推荐 `off`，该已知限制不受其他探测限流导致的 `unknown` 影响。其他平台的同名模型及未列出的模型沿用原有规则。
 
-模型地址接受 API 基础地址（如 `https://token.sensenova.cn/v1`）和完整对话端点（如 `https://token.sensenova.cn/v1/chat/completions`）。保存时将完整端点规范化为基础地址；模型发现、连接测试、能力检测和正式生成也兼容已有档案中的完整端点。规范化保留自定义代理路径前缀。同一档案的这两种等价地址可复用已存密钥，不同接口地址仍独立处理。
+模型地址接受 API 基础地址（如 `https://token.sensenova.cn/v1`）和完整对话端点（如 `https://token.sensenova.cn/v1/chat/completions`）。保存时将完整端点规范化为基础地址；模型发现、连接测试、能力检测和正式生成也兼容已有档案中的完整端点。规范化保留自定义代理路径前缀。同一档案的这两种等价地址可复用已存密钥，不同接口地址仍独立处理。保存已有密钥的档案时，若规范化后的接口地址改变且 `api_key` 留空，返回 `400` 并保留原档案，需重新填写新接口的密钥后保存。安全存储写入密钥失败会中止保存，不会把模型配置写入后假报成功。Ollama 的密钥为可选；正式生成、连接测试和能力检测均复用同一档案、等价接口的已存密钥，没有可用密钥时不发送鉴权头。
 
 模型发现向 OpenAI 兼容接口发送 `GET {base_url}/models`，读取 `data[].id` 并返回去重、排序后的模型 ID。接口地址留空时使用 `https://api.openai.com/v1`。密钥留空时，仅在指定档案的模型列表地址与请求地址一致时复用该档案的密钥。没有可用密钥时，向上游发送不带 `Authorization` 的请求，以支持公开的模型列表。上游返回 `401` 时，此接口返回 `502` 并提示填写或核对 API Key。请求不会保存模型设置。
 
@@ -930,11 +930,13 @@ GET 可传 `session_id` 应用当前分支的事实纠错与来源可见性，�
 
 正式请求、连接测试与能力探测共用请求参数解析：`token_parameter` 可为 `auto`、`max_tokens`、`max_completion_tokens`；`response_format_mode` 可为 `auto`、`json_object`、`prompt_only`。自动选择保留服务商专用规则。`max_tokens` 为档案硬上限（0 表示不额外限制），实际输出预算是任务预算与档案上限的较小值。连接/非流式能力探测使用最多 128 Token，流式探测最多 160 Token，并同样受档案硬上限约束。过小的上限或高推理预算可能导致检测失败，不会自动增加已设上限。
 
+推理选项与出站参数保持一致：`openai-compatible` 的 Step 模型把有效推理强度发送为 `reasoning_effort`，`step-3.5-flash` 系列只提供 `low` / `high`，`step-3.7-flash` 提供 `low` / `medium` / `high`，`auto` 不发送控制参数。DashScope 官方 `dashscope.aliyuncs.com` 的已确认混合思考模型使用 `enable_thinking:false` 关闭思考；支持 `qwen-plus`、`qwen-plus-latest`、2025-04-28 及之后的 Plus 快照、`qwen-flash` 和 2025-07-28 及之后的 Flash 快照。其余未确认支持开关的千问型号不显示关闭选项，`auto` 保留服务商默认行为，不向其他域名或路径伪装的服务发送此参数。连接、能力检测和正式请求共用该映射。参数依据：[Step 推理模型说明](https://platform.stepfun.com/docs/zh/guides/developer/reasoning.md)、[阿里云深度思考说明](https://help.aliyun.com/zh/model-studio/deep-thinking)。
+
 连接测试验证 OpenAI 兼容的 `choices[].message.content`，不能仅凭 HTTP 200 或任意有效 JSON 判定成功。测试和单对象任务会根据模式应用原生 JSON 约束；正式多角色 NDJSON 聊天与 NDJSON 流式探测始终不发送 `response_format=json_object`。能力检测仅在测试单项能力时替换对应 token 参数、JSON 模式或关闭推理控制，其余沿用请求中的当前配置；检测不保存档案。
 
 上游 SSE 按事件消费，多行 `data:` 用换行合并，兼容注释、事件名、`[DONE]` 和末帧无空行。`event: error`、常见 `error`/`errors`/`code+message` 包装及 HTTP 200 错误响应会中止本次生成或使检测失败，不会成为成功的空回复；已有可见增量继续保留在上层失败处理中。429 限流返回可操作的中文提示。单个坏帧可跳过，但没有有效流式 choices 的响应失败；下游异常与协程取消继续向上传播。流式响应仍逐帧增量读取，请求超时字段目前只覆盖非流式请求。
 
-能力检测响应包括连接状态、TTFT 是否实际观测、SSE 真实流式及各探测状态（`supported` / `unsupported` / `unknown`）、分块统计、结构化遵循度是否已测量、token 参数状态、reasoning-off 状态和推荐配置。上游限流（429）、网络/超时或无效响应会停止剩余探测；这些失败产生 `unknown`，不能据此判定服务商不支持能力。`ttft_ms=0` 且 `ttft_observed=false` 表示没有观测到首字符。能力检测不保存档案，失败报告不会改写客户端编辑草稿；只有成功报告可显式应用推荐值。
+能力检测响应包括连接状态、TTFT 是否实际观测、SSE 真实流式及各探测状态（`supported` / `unsupported` / `unknown`）、分块统计、结构化遵循度是否已测量、token 参数状态、reasoning-off 状态和推荐配置。上游限流（429）、网络/超时或无效响应会停止剩余探测；这些失败产生 `unknown`，不能据此判定服务商不支持能力。`ttft_ms=0` 且 `ttft_observed=false` 表示没有观测到首字符。能力检测不保存档案，失败报告不会改写客户端编辑草稿；只有成功报告可显式应用推荐值。编辑器将报告绑定到本次检测的输入与请求代次；模型、接口、密钥或其他探测参数变化会立即使报告失效并取消旧检测，即使旧请求忽略取消后才返回，也不能覆盖新草稿或新检测结果。应用建议前会再次核对输入一致性。
 
 ## 10. 插件
 

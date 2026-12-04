@@ -26,6 +26,47 @@ import kotlin.test.assertTrue
 
 class ModelCompatibilityTest {
     @Test
+    fun stepReasoningStrengthReachesConnectionAndBothFormalStreamingApis() = runBlocking {
+        listOf("low", "high").forEach { effort ->
+            withModelServer { fixture ->
+                fixture.settings.saveModelSettings(
+                    "openai-compatible", "step-3.7-flash", fixture.baseUrl, "test-key", profileId = "test",
+                    reasoningEffort = effort,
+                )
+                val connection = fixture.settings.testModelSettings(
+                    "openai-compatible", "step-3.7-flash", fixture.baseUrl, profileId = "test", reasoningEffort = effort,
+                )
+                assertTrue(connection.getValue("ok").jsonPrimitive.boolean)
+                fixture.client.chatCompletion(fixture.messages)
+                fixture.client.chatCompletionStream(fixture.messages, onDelta = {})
+                fixture.client.chatCompletionStream(fixture.messages).toList()
+                assertEquals(4, fixture.requests.size)
+                fixture.requests.forEach {
+                    assertEquals(effort, it["reasoning_effort"]?.jsonPrimitive?.content)
+                    assertFalse("thinking" in it)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun savedOllamaCredentialsAreSharedByGenerationAndSameEndpointProbes() = runBlocking {
+        withModelServer(requiredAuthorization = "Bearer test-key") { fixture ->
+            fixture.settings.saveModelSettings("ollama", "local", fixture.baseUrl, "test-key", profileId = "test")
+            assertEquals("{\"ok\":true}", fixture.client.chatCompletion(fixture.messages).choices.first().message?.content)
+
+            val connection = fixture.settings.testModelSettings(
+                "ollama", "local", fixture.baseUrl + "/chat/completions", profileId = "test",
+            )
+            assertTrue(connection.getValue("ok").jsonPrimitive.boolean, connection.toString())
+            val capabilities = fixture.settings.detectModelCapabilities(
+                "ollama", "local", fixture.baseUrl.removeSuffix("/v1"), profileId = "test",
+            )
+            assertTrue(capabilities.ok, capabilities.warnings.toString())
+        }
+    }
+
+    @Test
     fun fullCompletionEndpointsWorkForConnectionAndCapabilityProbes() = runBlocking {
         withModelServer { fixture ->
             val endpoint = " ${fixture.baseUrl}/chat/completions/ "
@@ -224,6 +265,7 @@ class ModelCompatibilityTest {
         errorBody: String? = null,
         status: Int = 200,
         rejectCompletionTokens: Boolean = false,
+        requiredAuthorization: String? = null,
         block: suspend (Fixture) -> Unit,
     ) {
         val directory = Files.createTempDirectory("zaomeng-model-compatibility").toFile()
@@ -238,6 +280,13 @@ class ModelCompatibilityTest {
             exchange.use {
                 if (it.requestURI.path != "/v1/chat/completions") {
                     it.sendResponseHeaders(404, -1)
+                    return@use
+                }
+                if (requiredAuthorization != null && it.requestHeaders.getFirst("Authorization") != requiredAuthorization) {
+                    val error = """{"error":{"message":"authorization required","type":"authentication_error"}}""".encodeToByteArray()
+                    it.responseHeaders.add("Content-Type", "application/json")
+                    it.sendResponseHeaders(401, error.size.toLong())
+                    it.responseBody.write(error)
                     return@use
                 }
                 val request = Json.parseToJsonElement(it.requestBody.readBytes().decodeToString()).jsonObject

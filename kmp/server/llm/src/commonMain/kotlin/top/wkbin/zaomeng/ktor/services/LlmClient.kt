@@ -90,6 +90,10 @@ class LlmClient(
                     else -> null to null
                 }
             }
+            if (profile["provider"]?.trim()?.equals("openai-compatible", ignoreCase = true) == true && model.startsWith("step-")) {
+                val supported = if (model.startsWith("step-3.5-flash")) setOf("low", "high") else setOf("low", "medium", "high")
+                return null to effort.takeIf(supported::contains)
+            }
             // low/medium/high/xhigh
             if (isOpenAiReasoning) return null to effort // OpenAI 推理模型用原值
             if (isDeepSeekV4) {
@@ -101,6 +105,16 @@ class LlmClient(
                 return null to deepseekEffort
             }
             return null to null
+        }
+
+        /** DashScope hybrid models use enable_thinking; auto preserves the provider default. */
+        fun resolveEnableThinking(profile: Map<String, String>): Boolean? {
+            if (profile["provider"]?.trim()?.equals("openai-compatible", ignoreCase = true) != true ||
+                profile["reasoning_effort"]?.trim()?.equals("off", ignoreCase = true) != true
+            ) return null
+            return false.takeIf {
+                modelRequestConstraints(profile["base_url"].orEmpty(), profile["model"].orEmpty()).supportsEnableThinking
+            }
         }
 
         /**
@@ -258,6 +272,8 @@ class LlmClient(
         // DeepSeek reasoning_effort（low/medium/high/xhigh→max 等）：控制思考预算；null 不输出
         @SerialName("reasoning_effort")
         val reasoningEffort: String? = null,
+        @SerialName("enable_thinking")
+        val enableThinking: Boolean? = null,
         @SerialName("response_format")
         val responseFormat: ResponseFormat? = null,
     )
@@ -582,6 +598,7 @@ class LlmClient(
             streamOptions = if (stream) streamUsageOptions(profile) else null,
             thinking = thinking,
             reasoningEffort = reasoningEffort,
+            enableThinking = resolveEnableThinking(profile + ("model" to model)),
             responseFormat = nativeJsonResponseFormat(profile, model, requireJsonObject),
         )
     }
@@ -829,6 +846,8 @@ class LlmClient(
         val isReasoningModel = normalizedModel.startsWith("gpt-5") ||
             listOf("o1", "o3", "o4", "deepseek-v4-", "deepseek-v4.").any(normalizedModel::startsWith) ||
             normalizedModel == "deepseek-flash" ||
+            normalizedModel.startsWith("step-3.5-flash") || normalizedModel.startsWith("step-3.7-flash") ||
+            modelRequestConstraints(baseUrl, model).supportsEnableThinking ||
             ("token.sensenova.cn" in baseUrl.lowercase() &&
                 listOf("sensenova-", "glm-").any(normalizedModel::startsWith))
         val thinkingRequired = modelRequestConstraints(baseUrl, model).thinkingRequired
@@ -841,7 +860,7 @@ class LlmClient(
         } else if (thinkingRequired) {
             reasoningOffSupported = false
             reasoningOffStatus = "unsupported"
-        } else if (!shouldStopProbes && (offControls.first != null || offControls.second != null)) {
+        } else if (!shouldStopProbes && (offControls.first != null || offControls.second != null || resolveEnableThinking(offProfile) != null)) {
             when (val offProbe = postCapabilityRequest(endpoint, apiKey, capabilityRequest(offProfile, maxTokens = 128))) {
                 is CapabilityProbeResult.Success -> { reasoningOffSupported = true; reasoningOffStatus = "supported" }
                 is CapabilityProbeResult.Failure -> {
