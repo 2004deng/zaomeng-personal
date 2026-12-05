@@ -73,7 +73,9 @@ KEY_PASSWORD        # keyPassword
 
 `main` 上满足路径条件且未跳过 CI 的 push，以及手动 `workflow_dispatch`，会启动此流程；测试失败或取消时不发布。流程如下：
 
-1. 跑 Android 单测和 JVM 回归；
+1. 运行 Android app 的 `:app:androidApp:testDebugUnitTest`，并通过根任务 `:ciJvmTest` 自动运行所有 KMP JVM 测试；
+   `.github/scripts/check_ci_jvm_tests.init.gradle` 按真实 `KotlinJvmTest` 类型核对任务图，遗漏任何任务都会失败；
+   app 当前没有测试源码，该 Android 任务空跑不代表依赖库测试已执行；KMP 的 `commonTest` / `jvmTest` 由聚合入口覆盖，Android host/device 测试属于独立范围；
 2. 从 secrets 还原 keystore；
 3. 读取 `build.gradle.kts` 的基线 `versionCode` / `versionName`，自动生成本次版本：
    `versionCode = 基线 + GITHUB_RUN_NUMBER`，`versionName = <基线>.<GITHUB_RUN_NUMBER>`，

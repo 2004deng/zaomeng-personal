@@ -1,0 +1,50 @@
+import org.gradle.api.GradleException
+import org.gradle.api.Task
+import org.gradle.api.tasks.testing.Test
+
+/*
+ * CI coverage gate for KMP JVM test task selection (not code/line coverage).
+ * From kmp/: ./gradlew :ciJvmTest --dry-run \
+ *   --init-script ../.github/scripts/check_ci_jvm_tests.init.gradle \
+ *   --no-configuration-cache --no-daemon --console=plain
+ * Omit --dry-run to run the tests. Replacing :ciJvmTest with the old partial
+ * task list must fail this gate and list the omitted tasks. No XML or fixed
+ * module/test counts are used: cached reports cannot prove current execution.
+ *
+ * Scope: every KotlinJvmTest in every project, regardless of task/target name,
+ * including newly included modules and additional JVM test runs. Android KMP
+ * host/device tests and Android app debug/release tests are separate scopes.
+ * In particular, :app:androidApp:testDebugUnitTest with no sources does not
+ * execute host tests in dependency libraries. It remains a separate CI step.
+ *
+ * This task-graph hook needs --no-configuration-cache so it runs on every build.
+ */
+
+boolean isKmpJvmTest(Task task) {
+    // Init scripts do not share the project plugin classpath. Walk the task's
+    // type hierarchy instead of importing a Kotlin plugin type or matching names.
+    for (Class<?> type = task.getClass(); type != null; type = type.getSuperclass()) {
+        if (type.name == 'org.jetbrains.kotlin.gradle.targets.jvm.tasks.KotlinJvmTest') {
+            return true
+        }
+    }
+    return false
+}
+
+gradle.taskGraph.whenReady { graph ->
+    def expected = gradle.rootProject.allprojects.collectMany { project ->
+        project.tasks.withType(Test).findAll { task -> isKmpJvmTest(task) }
+    }.sort { task -> task.path }
+    if (expected.isEmpty()) {
+        throw new GradleException('CI JVM test coverage: no KotlinJvmTest tasks discovered.')
+    }
+    def missing = expected.findAll { task -> !graph.hasTask(task) }
+    if (!missing.isEmpty()) {
+        throw new GradleException(
+            'CI JVM test coverage: task graph omits ' + missing.size() + '/' + expected.size() +
+            ' KMP JVM test tasks:\n' + missing.collect { task -> '  ' + task.path }.join('\n')
+        )
+    }
+    logger.lifecycle('CI JVM test coverage: all ' + expected.size() + ' tasks selected:\n' +
+        expected.collect { task -> '  ' + task.path }.join('\n'))
+}

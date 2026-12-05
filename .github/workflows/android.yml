@@ -49,7 +49,8 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Android unit tests
+      # 仅验证 Android 入口自身的测试；空入口任务不代表依赖库的 Android host 测试已运行。
+      - name: Android app unit tests
         working-directory: kmp
         shell: bash
         run: |
@@ -65,12 +66,13 @@ jobs:
           ./gradlew :app:androidApp:lintDebug \
             --no-daemon --stacktrace --console=plain
 
-      - name: Run shared and server regression tests
+      - name: Run all KMP JVM regression tests
         working-directory: kmp
         shell: bash
         run: |
-          ./gradlew :server:storage:jvmTest :server:llm:jvmTest :server:http:jvmTest :server:jvmTest :app:shared:jvmTest :data:repository:jvmTest \
-            --no-daemon --stacktrace --console=plain
+          ./gradlew :ciJvmTest \
+            --init-script ../.github/scripts/check_ci_jvm_tests.init.gradle \
+            --no-configuration-cache --no-daemon --stacktrace --console=plain
 
   apk:
     needs: test

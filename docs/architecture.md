@@ -163,6 +163,18 @@ flowchart LR
 
 `DomainStore` 在已识别文档写入/删除时同步领域表。任何新增文档类型都要评估是否需要同步规则。
 
+`DocumentStore` / `DomainStore` 当前保留同步接口，通过 `runBlockingPlatform` 等待 Room DAO；
+Room 的查询上下文在 IO 上执行，但调用线程仍然阻塞，调用方必须在 `platformIoDispatcher` 上运行。
+HTTP 入口在鉴权之后通过 `configureStorageDispatch` 统一包裹 API 调用链，健康检查保留在请求调度器上；
+`withContext` 保持结构化取消与异常传播，不创建独立后台请求。`respondBytesWriter` 的写出协程同样在
+该 IO 上下文执行，SSE 仍按事件及时 flush，不缓存到响应结束。生产与开发两种 Ktor pipeline 均有
+单线程请求调度器下的存储阻塞、健康检查和 SSE 首帧回归测试，并验证服务端请求超时会取消
+IO 处理协程。该检查不把客户端关闭响应等同于服务端取消，也不声称同步 Room 桥接本身可被立即中断。
+文档目录查询使用 `path >= prefix AND path < prefixEnd` 的半开区间，其中下界为 `目录路径 + "/"`、
+上界为 `目录路径 + "0"`，直接使用现有 BINARY 主键索引；不依赖 SQLite 的 `LIKE` 大小写语义，
+目录名中的 `%`、`_`、`!` 均按普通字符处理。列举、存在性检查、重命名及递归删除共用这一边界，
+不会把仅大小写不同或名称具有相同前缀的兄弟目录当作子目录。本次未改变 schema，不需要数据库迁移。
+
 ### 本机偏好与输入暂存
 
 聊天展示偏好、已尝试发送的 `PendingChatSend` 和会话输入草稿不进入书卷文档，而是保存在设备级 DataStore：

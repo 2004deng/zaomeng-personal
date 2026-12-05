@@ -120,7 +120,8 @@ class FileSystemDocumentStore(
  * Room 后端：文档行按虚拟路径存取。
  *
  * Room DAO 是 suspend，服务层保持同步文件语义，这里用平台 runBlocking 桥接
- * （SQLite 操作在 Room 的 IO 执行器上跑，调用线程阻塞等待，等价于原同步文件 IO）。
+ * （SQLite 操作在 Room 的 IO 执行器上跑，调用线程仍会阻塞等待）。
+ * 调用方必须位于 platformIoDispatcher；只设置 Room 的查询上下文不能释放请求线程。
  */
 class RoomDocumentStore(
     private val db: ZaomengDatabase,
@@ -132,9 +133,8 @@ class RoomDocumentStore(
 
     private fun prefixOf(path: Path): String = key(path) + "/"
 
-    /** LIKE 前缀 pattern：转义 %、_ 与转义符本身。 */
-    private fun patternFor(prefix: String): String =
-        prefix.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+    /** 目录下界以 / 结尾；紧邻的 ASCII 字符 0 给出精确排除兄弟目录的上界。 */
+    private fun prefixEndOf(path: Path): String = key(path) + "0"
 
     override fun readBytes(path: Path): ByteArray? =
         runBlockingPlatform { dao.bytesOf(key(path)) }
@@ -148,18 +148,18 @@ class RoomDocumentStore(
 
     override fun exists(path: Path): Boolean {
         val k = key(path)
-        return runBlockingPlatform { dao.exists(k) || dao.existsUnder(patternFor(prefixOf(path))) }
+        return runBlockingPlatform { dao.exists(k) || dao.existsUnder(prefixOf(path), prefixEndOf(path)) }
     }
 
     override fun isFile(path: Path): Boolean =
         runBlockingPlatform { dao.exists(key(path)) }
 
     override fun isDirectory(path: Path): Boolean =
-        runBlockingPlatform { dao.existsUnder(patternFor(prefixOf(path))) }
+        runBlockingPlatform { dao.existsUnder(prefixOf(path), prefixEndOf(path)) }
 
     override fun listFiles(path: Path): List<Path> {
         val prefix = prefixOf(path)
-        val keys = runBlockingPlatform { dao.pathsUnder(patternFor(prefix)) }
+        val keys = runBlockingPlatform { dao.pathsUnder(prefix, prefixEndOf(path)) }
         return keys.mapNotNull { k ->
             val rest = k.removePrefix(prefix)
             val segment = rest.substringBefore('/')
@@ -178,7 +178,7 @@ class RoomDocumentStore(
     override fun deleteRecursively(path: Path) {
         runBlockingPlatform {
             dao.delete(key(path))
-            dao.deleteUnder(patternFor(prefixOf(path)))
+            dao.deleteUnder(prefixOf(path), prefixEndOf(path))
         }
     }
 
@@ -202,7 +202,7 @@ class RoomDocumentStore(
                 db.withWriteTransaction {
                     val moves = mutableListOf<Pair<String, ByteArray>>()
                     dao.bytesOf(sourceKey)?.let { moves += sourceKey to it }
-                    for (child in dao.pathsUnder(patternFor(sourcePrefix))) {
+                    for (child in dao.pathsUnder(sourcePrefix, prefixEndOf(source))) {
                         dao.bytesOf(child)?.let { moves += child to it }
                     }
                     if (moves.isEmpty()) {

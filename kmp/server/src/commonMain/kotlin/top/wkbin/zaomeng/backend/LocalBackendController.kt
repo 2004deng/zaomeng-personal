@@ -16,6 +16,7 @@ import kotlin.concurrent.Volatile
 import top.wkbin.zaomeng.ktor.KtorServiceGraph
 import top.wkbin.zaomeng.ktor.plugins.configureObservability
 import top.wkbin.zaomeng.ktor.plugins.configureSecurity
+import top.wkbin.zaomeng.ktor.plugins.configureStorageDispatch
 import top.wkbin.zaomeng.ktor.routes.cardRoutes
 import top.wkbin.zaomeng.ktor.routes.cardsManagementRoutes
 import top.wkbin.zaomeng.ktor.routes.chapterManagementRoutes
@@ -118,6 +119,7 @@ class LocalBackendController(
                 }
                 configureObservability()
                 configureSecurity(authToken)
+                configureStorageDispatch()
 
                 val storage = services.storage
                 routing {
