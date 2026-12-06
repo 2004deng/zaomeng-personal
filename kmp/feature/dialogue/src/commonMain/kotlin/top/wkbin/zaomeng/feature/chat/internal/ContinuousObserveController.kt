@@ -94,7 +94,7 @@ internal class ContinuousObserveController(
                 }
             },
             onFailure = {
-                stop("连续旁观已暂停：刚才这一轮生成失败。")
+                stop(notice = "")
             },
         )
     }

@@ -170,12 +170,7 @@ fun ChatScreen(
             viewModel.pauseContinuousObserve()
         }
     }
-    LaunchedEffect(state.error) {
-        if (state.error.isNotBlank()) {
-            snackbarHostState.showSnackbar(state.error)
-            viewModel.clearError()
-        }
-    }
+    // 错误由页面内的失败状态承载，Snackbar 只显示操作通知。
     LaunchedEffect(state.notice) {
         if (state.notice.isNotBlank()) {
             snackbarHostState.showSnackbar(state.notice)

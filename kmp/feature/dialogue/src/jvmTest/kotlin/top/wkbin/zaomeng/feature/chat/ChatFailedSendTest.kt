@@ -29,6 +29,67 @@ class ChatFailedSendTest {
     @AfterTest fun after() { stores.forEach { it.clear() }; Dispatchers.resetMain() }
 
     @Test
+    fun `model errors retain inline failure and retry state without creating notices`() = runTest(dispatcher) {
+        for (message in listOf("模型服务限流（429）：请稍后重试", "模型服务错误（503）：请稍后重试")) {
+            val f = Fixture().apply {
+                event = DialogueStreamEvent.Failure(message, true)
+                operationFailureMessage = message
+            }
+            val vm = viewModel(f)
+            vm.load("run", "session")
+            advanceUntilIdle()
+            vm.updateDraft("失败后仍然保留的消息")
+            vm.send()
+            advanceUntilIdle()
+
+            val state = vm.state.value
+            val pending = assertNotNull(state.pendingUserMessage)
+            assertContains(state.error, message)
+            assertContains(pending.statusText, message)
+            assertEquals(PendingUserMessageStatus.Failed, pending.status)
+            assertTrue(pending.retryable)
+            assertTrue(state.notice.isBlank(), "模型错误不能转成会弹出的操作通知")
+            assertFalse(state.sending)
+            assertEquals("失败后仍然保留的消息", pending.message)
+            val operationId = state.failedOperationId
+
+            vm.retryLastSend()
+            advanceUntilIdle()
+            assertEquals(2, f.requests.size)
+            assertEquals(operationId, vm.state.value.failedOperationId)
+            assertTrue(vm.state.value.notice.isBlank())
+        }
+    }
+
+    @Test
+    fun `continuous observe model failure pauses without creating popup notice`() = runTest(dispatcher) {
+        for (message in listOf("模型服务限流（429）", "模型服务错误（503）")) {
+            val gate = CompletableDeferred<DialogueStreamEvent?>()
+            val f = Fixture(mode = "observe").apply {
+                gatedEvent = gate
+                operationFailureMessage = message
+            }
+            val vm = viewModel(f)
+            vm.load("run", "session")
+            advanceUntilIdle()
+            vm.toggleContinuousObserve()
+            advanceUntilIdle()
+            assertTrue(vm.state.value.continuousObserveEnabled)
+            vm.clearNotice()
+
+            gate.complete(DialogueStreamEvent.Failure(message, true))
+            advanceUntilIdle()
+
+            assertFalse(vm.state.value.continuousObserveEnabled)
+            assertFalse(vm.state.value.sending)
+            assertContains(vm.state.value.error, message)
+            assertTrue(vm.state.value.notice.isBlank(), "连续旁观失败不能产生弹出通知")
+            assertNull(vm.state.value.pendingUserMessage)
+            assertEquals(1, f.requests.size, "生成失败应暂停，不自动继续请求")
+        }
+    }
+
+    @Test
     fun `failed send retains message across reopen without sending automatically`() = runTest(dispatcher) {
         val f = Fixture()
         val first = viewModel(f)
@@ -394,10 +455,10 @@ class ChatFailedSendTest {
         proxy { name, _ -> error(name) }, f.preferences, LoadChatSessionUseCase(f.gateway))
         .also { stores += ViewModelStore().apply { put("chat", it) } }
 
-    private class Fixture {
+    private class Fixture(mode: String = "act") {
         val data = MemoryPreferences()
         val preferences = AppPreferencesRepository(data)
-        val session = DialogueSessionDto(runId = "run", sessionId = "session", status = "ready", revision = 1,
+        val session = DialogueSessionDto(runId = "run", sessionId = "session", mode = mode, status = "ready", revision = 1,
             transcriptCount = 1, transcript = listOf(TranscriptItemDto(role = "character", speaker = "角色", message = "已有消息", turnId = "earlier")))
         val requests = mutableListOf<List<Any?>>()
         var event: DialogueStreamEvent? = DialogueStreamEvent.Failure("模型暂不可用", true)
