@@ -1,15 +1,24 @@
 package top.wkbin.zaomeng.feature.settings
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardListGroup
+import io.github.suqi8.coui.kmp.theme.COUITheme
 import top.wkbin.zaomeng.app.shared.AppMetadata
+import top.wkbin.zaomeng.platform.rememberApkInstaller
 import top.wkbin.zaomeng.platform.rememberFileExporter
 import top.wkbin.zaomeng.platform.rememberOpenExternalUrl
 import top.wkbin.zaomeng.platform.rememberToast
@@ -25,7 +34,12 @@ fun AppSupportSettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
         onCancelled = {},
     )
     val openExternalUrl = rememberOpenExternalUrl()
+    val installApk = rememberApkInstaller()
     val toast = rememberToast()
+    // 进入页面时静默检查一次；本次会话已经查过就不再重复请求，避免触发 GitHub 限流。
+    LaunchedEffect(Unit) {
+        if (!viewModel.state.value.update.checked) viewModel.checkForUpdate(AppMetadata.VERSION_CODE)
+    }
     CouiPage(
         title = "应用与支持",
         topBarStyle = CouiTopBarStyle.Small,
@@ -37,9 +51,14 @@ fun AppSupportSettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp),
                 state = state,
                 onExportDiagnostics = { fileExporter("zaomeng-diagnostics.json", "application/json") },
-                onOpenOfficialWebsite = { openExternalUrl("https://wkbin.github.io/zaomeng/") },
-                onOpenProject = { openExternalUrl("https://github.com/wkbin/zaomeng") },
-                onOpenPackageLibrary = { openExternalUrl("https://github.com/wkbin/zaomeng-library") },
+                onCheckUpdate = { viewModel.checkForUpdate(AppMetadata.VERSION_CODE) },
+                onDownloadUpdate = viewModel::downloadUpdate,
+                onInstallUpdate = {
+                    state.update.apkPath.takeIf { it.isNotBlank() }?.let(installApk)
+                },
+                onOpenOfficialWebsite = { openExternalUrl(SupportLinks.RELEASES) },
+                onOpenProject = { openExternalUrl(SupportLinks.PROJECT) },
+                onOpenPackageLibrary = { openExternalUrl(SupportLinks.LIBRARY) },
                 onJoinQqGroup = {
                     try {
                         openExternalUrl(
@@ -59,11 +78,16 @@ private fun SettingsSupportGroup(
     modifier: Modifier = Modifier,
     state: SettingsUiState,
     onExportDiagnostics: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onOpenOfficialWebsite: () -> Unit,
     onOpenProject: () -> Unit,
     onOpenPackageLibrary: () -> Unit,
     onJoinQqGroup: () -> Unit,
 ) {
+    val update = state.update
+    val available = update.available
     Card(modifier = modifier) {
         CardListGroup {
             item {
@@ -77,22 +101,56 @@ private fun SettingsSupportGroup(
             }
             item {
                 SettingsRow(
-                    title = "官方网站",
-                    subtitle = "wkbin.github.io/zaomeng",
+                    title = "检查更新",
+                    // 检查或下载失败时直接显示原因，不用弹窗。
+                    subtitle = state.error.ifBlank { updateSubtitle(update) },
+                    value = if (update.checking) "检查中" else null,
+                    enabled = !update.checking && !update.downloading,
+                    onClick = onCheckUpdate,
+                )
+            }
+            if (available != null && update.apkPath.isBlank()) {
+                item {
+                    SettingsRow(
+                        title = "下载新版本",
+                        subtitle = "v" + available.versionName + "（" + available.versionCode + "）",
+                        value = if (update.downloading) percentText(update.downloaded) else "下载",
+                        enabled = !update.downloading,
+                        onClick = onDownloadUpdate,
+                    )
+                }
+                if (update.downloading) {
+                    item { UpdateProgress(update.downloaded) }
+                }
+            }
+            if (update.apkPath.isNotBlank()) {
+                item {
+                    SettingsRow(
+                        title = "安装新版本",
+                        subtitle = "已下载完成，点击调起系统安装器",
+                        value = "安装",
+                        onClick = onInstallUpdate,
+                    )
+                }
+            }
+            item {
+                SettingsRow(
+                    title = "发布页",
+                    subtitle = SupportLinks.RELEASES_LABEL,
                     onClick = onOpenOfficialWebsite,
                 )
             }
             item {
                 SettingsRow(
                     title = "项目地址",
-                    subtitle = "github.com/wkbin/zaomeng",
+                    subtitle = SupportLinks.PROJECT_LABEL,
                     onClick = onOpenProject,
                 )
             }
             item {
                 SettingsRow(
                     title = "书卷包地址",
-                    subtitle = "github.com/wkbin/zaomeng-library",
+                    subtitle = SupportLinks.LIBRARY_LABEL,
                     onClick = onOpenPackageLibrary,
                 )
             }
@@ -111,4 +169,53 @@ private fun SettingsSupportGroup(
             }
         }
     }
+}
+
+private fun updateSubtitle(update: UpdateUiState): String = when {
+    update.downloading -> "正在下载，完成后可安装"
+    update.available != null -> "发现新版本 v" + update.available.versionName
+    update.checked -> "已是最新版本"
+    else -> "检查个人仓库的最新发布"
+}
+
+private fun percentText(downloaded: Float): String =
+    if (downloaded < 0f) "下载中" else ((downloaded * 100).toInt()).toString() + "%"
+
+/** 下载进度条：总大小未知时只显示底槽，避免给出假进度。 */
+@Composable
+private fun UpdateProgress(downloaded: Float) {
+    val fraction = if (downloaded < 0f) 0f else downloaded.coerceIn(0f, 1f)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 12.dp)
+            .height(6.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(COUITheme.colorScheme.labelTertiary.copy(alpha = 0.2f)),
+    ) {
+        if (fraction > 0f) {
+            Box(
+                Modifier
+                    .fillMaxWidth(fraction)
+                    .fillMaxHeight()
+                    .background(COUITheme.colorScheme.primary),
+            )
+        }
+    }
+}
+
+/**
+ * 应用与支持页的对外链接。
+ *
+ * 项目与发布页指向个人仓库；书卷包仍以上游仓库为准，因为在线书库实际从那里读取
+ * `index.json` 与书卷包，改成本地并不存在的地址会让下载入口失效。
+ */
+internal object SupportLinks {
+    const val PROJECT = "https://github.com/2004deng/zaomeng-personal"
+    const val RELEASES = "$PROJECT/releases"
+    const val LIBRARY = "https://github.com/wkbin/zaomeng-library"
+    const val PROJECT_LABEL = "github.com/2004deng/zaomeng-personal"
+    const val RELEASES_LABEL = "github.com/2004deng/zaomeng-personal/releases"
+    const val LIBRARY_LABEL = "github.com/wkbin/zaomeng-library"
 }

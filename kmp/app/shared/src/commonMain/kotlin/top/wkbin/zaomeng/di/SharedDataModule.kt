@@ -47,6 +47,8 @@ import top.wkbin.zaomeng.data.api.KtorRunsClient
 import top.wkbin.zaomeng.data.api.KtorSessionClient
 import top.wkbin.zaomeng.data.api.KtorWorldMemoryClient
 import top.wkbin.zaomeng.data.library.OnlineLibraryRepository
+import top.wkbin.zaomeng.data.update.UpdateRepository
+import top.wkbin.zaomeng.data.update.UpdateSource
 import top.wkbin.zaomeng.data.preferences.AppPreferencesRepository
 import top.wkbin.zaomeng.data.preferences.ContentDisclaimerPreferences
 import top.wkbin.zaomeng.domain.chat.ChatSessionGateway
@@ -76,6 +78,7 @@ internal fun sharedDataModule(platform: AppPlatform) = module {
     single { KtorOriginalKnowledgeClient(get(), get()) }
 
     single { OnlineLibraryRepository(platform.cacheDir) }
+    single<UpdateSource> { UpdateRepository(platform.cacheDir) }
 
     single { RunRepositoryImpl(get(), get(), get(), get()) }
 

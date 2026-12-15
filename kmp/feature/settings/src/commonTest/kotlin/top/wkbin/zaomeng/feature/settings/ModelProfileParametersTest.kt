@@ -7,8 +7,11 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import okio.Path.Companion.toPath
 import okio.Sink
 import top.wkbin.zaomeng.data.DiagnosticsRepository
+import top.wkbin.zaomeng.data.update.UpdateRepository
+import top.wkbin.zaomeng.data.update.UpdateSource
 import top.wkbin.zaomeng.data.ModelSettingsRepository
 import top.wkbin.zaomeng.data.api.DiscoverModelsRequest
 import top.wkbin.zaomeng.data.api.ModelCapabilityReportDto
@@ -163,7 +166,7 @@ class ModelProfileParametersTest {
             assertEquals(0.2, repository.detected?.temperature)
             val settings = SettingsViewModel(repository, object : DiagnosticsRepository {
                 override suspend fun exportDiagnostics(destination: Sink) = 0L
-            })
+            }, testUpdater())
             advanceUntilIdle()
             settings.testConnection()
             advanceUntilIdle()
@@ -182,7 +185,7 @@ class ModelProfileParametersTest {
             val repository = RecordingModelSettingsRepository(senseNovaProfile("kimi-k3", storedTemperature))
             val settings = SettingsViewModel(repository, object : DiagnosticsRepository {
                 override suspend fun exportDiagnostics(destination: Sink) = 0L
-            })
+            }, testUpdater())
             advanceUntilIdle()
             settings.testConnection()
             advanceUntilIdle()
@@ -198,7 +201,7 @@ class ModelProfileParametersTest {
         val repository = RecordingModelSettingsRepository(senseNovaProfile("glm-5.3", 0.4))
         val settings = SettingsViewModel(repository, object : DiagnosticsRepository {
             override suspend fun exportDiagnostics(destination: Sink) = 0L
-        })
+        }, testUpdater())
         advanceUntilIdle()
         settings.testConnection()
         advanceUntilIdle()
@@ -266,7 +269,7 @@ class ModelProfileParametersTest {
         val repository = RecordingModelSettingsRepository()
         val settings = SettingsViewModel(repository, object : DiagnosticsRepository {
             override suspend fun exportDiagnostics(destination: Sink) = 0L
-        })
+        }, testUpdater())
         advanceUntilIdle()
         settings.testConnection()
         advanceUntilIdle()
@@ -306,7 +309,7 @@ class ModelProfileParametersTest {
         }
         val settings = SettingsViewModel(repository, object : DiagnosticsRepository {
             override suspend fun exportDiagnostics(destination: Sink) = 0L
-        })
+        }, testUpdater())
         advanceUntilIdle()
 
         settings.testConnection()
@@ -353,3 +356,5 @@ private class RecordingModelSettingsRepository(
     override suspend fun activateModelProfile(profileId: String) = settings
     override suspend fun deleteModelProfile(profileId: String) = settings
 }
+
+private fun testUpdater(): UpdateSource = UpdateRepository("/tmp/zaomeng-settings-test".toPath())

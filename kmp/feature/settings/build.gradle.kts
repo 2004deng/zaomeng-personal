@@ -28,6 +28,7 @@ kotlin {
             implementation(project(":core:contracts"))
             implementation(project(":core:runtime"))
             implementation(project(":data:repository"))
+            implementation(project(":data:remote"))
             implementation(project(":ui:shared"))
             implementation(libs.bundles.compose.ui)
             implementation(libs.compose.lifecycle.runtime)

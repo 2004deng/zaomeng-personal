@@ -91,8 +91,10 @@
 
 ## 版本与发布
 
-- 应用内更新**已移除**：不要再加回指向上游 `wkbin/zaomeng` Release 的检查/下载逻辑，
-  也不要把 `REQUEST_INSTALL_PACKAGES` 加回 manifest。升级靠手动安装新 APK。
+- 应用内更新只针对个人仓库 `2004deng/zaomeng-personal`：设置 → 应用与支持 → 检查更新读取该仓库
+  `releases/latest`，静默下载 APK 后交给系统安装器。不得指回上游 `wkbin/zaomeng`；
+  版本比较以 Release 正文里的 `versionCode` 为准，草稿、预发布与非本仓库下载地址一律忽略。
+  `REQUEST_INSTALL_PACKAGES` 与 `FileProvider`（`@xml/file_paths` 只暴露缓存 `updates/`）只服务这条链路。
 - 出包前同步递增 `kmp/app/androidApp/build.gradle.kts` 的 `versionCode` 与 `versionName`，
   并同步 `kmp/ui/shared/src/commonMain/kotlin/top/wkbin/zaomeng/app/shared/AppMetadata.kt`。
 - 本地 debug/release 与 GitHub Actions release 必须使用同一证书；当前证书指纹为

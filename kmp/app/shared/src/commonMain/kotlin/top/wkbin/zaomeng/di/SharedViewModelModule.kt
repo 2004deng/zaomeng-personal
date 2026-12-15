@@ -36,7 +36,7 @@ internal fun sharedViewModelModule(platform: AppPlatform) = module {
         )
     }
     viewModel { ChatViewModel(get(), get(), get(), get(), get(), get()) }
-    viewModel { SettingsViewModel(get(), get()) }
+    viewModel { SettingsViewModel(get(), get(), get()) }
     viewModel { ModelProfilesViewModel(get()) }
     viewModel { PluginsViewModel(get()) }
     viewModel { PluginBuilderViewModel(get()) }

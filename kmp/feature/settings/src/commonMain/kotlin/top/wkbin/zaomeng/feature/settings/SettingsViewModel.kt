@@ -10,6 +10,8 @@ import top.wkbin.zaomeng.data.api.ModelSettingsDto
 import top.wkbin.zaomeng.data.api.SaveModelSettingsRequest
 import top.wkbin.zaomeng.data.api.TestModelSettingsRequest
 import top.wkbin.zaomeng.data.api.modelRequestConstraints
+import top.wkbin.zaomeng.data.update.AppUpdate
+import top.wkbin.zaomeng.data.update.UpdateSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -124,11 +126,24 @@ data class SettingsUiState(
     val configured: Boolean = false,
     val message: String = "",
     val error: String = "",
+    val update: UpdateUiState = UpdateUiState(),
+)
+
+/** 应用内更新：检查结果、下载进度与已下载的安装包。 */
+data class UpdateUiState(
+    val checking: Boolean = false,
+    val available: AppUpdate? = null,
+    val downloading: Boolean = false,
+    /** 0..1；小于 0 表示总大小未知。 */
+    val downloaded: Float = 0f,
+    val apkPath: String = "",
+    val checked: Boolean = false,
 )
 
 class SettingsViewModel(
     private val modelSettings: ModelSettingsRepository,
     private val diagnostics: DiagnosticsRepository,
+    private val updates: UpdateSource,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(SettingsUiState())
     val state: StateFlow<SettingsUiState> = mutableState.asStateFlow()
@@ -399,6 +414,77 @@ class SettingsViewModel(
                 throw error
             } catch (error: Exception) {
                 mutableState.update { afterFailure(it).copy(error = error.message ?: failure) }
+            }
+        }
+    }
+
+    /** 检查个人仓库是否有比 [localVersionCode] 更新的正式发布。 */
+    fun checkForUpdate(localVersionCode: Int) {
+        val current = state.value.update
+        if (current.checking || current.downloading) return
+        mutableState.update {
+            it.copy(error = "", message = "", update = it.update.copy(checking = true, checked = true))
+        }
+        viewModelScope.launch {
+            try {
+                val available = updates.check(localVersionCode)
+                val downloaded = available?.let { updates.downloadedApk(it.versionName)?.toString() }.orEmpty()
+                mutableState.update {
+                    it.copy(
+                        update = it.update.copy(
+                            checking = false,
+                            available = available,
+                            apkPath = downloaded,
+                            checked = true,
+                        ),
+                        message = when {
+                            available == null -> "已是最新版本。"
+                            downloaded.isNotBlank() -> "新版本 ${available.versionName} 已下载，可以安装。"
+                            else -> "发现新版本 ${available.versionName}。"
+                        },
+                    )
+                }
+                // 发现新版本后直接静默下载，进度由 [UpdateUiState.downloaded] 驱动界面。
+                if (available != null && downloaded.isBlank()) downloadUpdate()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                mutableState.update {
+                    it.copy(
+                        update = it.update.copy(checking = false, checked = true),
+                        error = error.message ?: "检查更新失败。",
+                    )
+                }
+            }
+        }
+    }
+
+    /** 静默下载已发现的新版本，进度写入 [UpdateUiState.downloaded]。 */
+    fun downloadUpdate() {
+        val update = state.value.update
+        val available = update.available ?: return
+        if (update.downloading) return
+        mutableState.update {
+            it.copy(error = "", message = "", update = it.update.copy(downloading = true, downloaded = 0f))
+        }
+        viewModelScope.launch {
+            try {
+                val path = updates.download(available) { done, total ->
+                    val fraction = if (total > 0L) (done.toFloat() / total).coerceIn(0f, 1f) else -1f
+                    mutableState.update { it.copy(update = it.update.copy(downloaded = fraction)) }
+                }
+                mutableState.update {
+                    it.copy(
+                        update = it.update.copy(downloading = false, apkPath = path.toString()),
+                        message = "新版本 ${available.versionName} 已下载，可以安装。",
+                    )
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                mutableState.update {
+                    it.copy(update = it.update.copy(downloading = false), error = error.message ?: "下载失败。")
+                }
             }
         }
     }

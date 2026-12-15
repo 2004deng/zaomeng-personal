@@ -93,6 +93,17 @@ KEY_PASSWORD        # keyPassword
 纯说明文档（`*.md`、`docs/**`、`LICENSE`）的推送不会触发构建；如果修改文档后仍需要出包，
 在 GitHub Actions 页面手动运行 `Android APK` 工作流即可（可勾选跳过测试）。
 
+### 应用内更新
+
+设置 → 应用与支持 → 检查更新读取 `https://api.github.com/repos/2004deng/zaomeng-personal/releases/latest`：
+
+1. 只接受正式 Release，且必须能从正文解析出 `versionCode`（上面的发布模板已写入）；
+2. 只有 `versionCode` 高于当前安装版本时才提示；草稿、预发布和非本仓库下载地址一律忽略；
+3. APK 静默下载到缓存 `updates/`，先写 `.part` 再原子改名，中断后按 `Range` 续传并校验大小；
+4. 下载完成后通过 `FileProvider` 交给系统安装器，安装仍需用户在系统界面确认。
+
+Release 正文的 `versionCode` 行是更新检查的契约，修改发布模板时要保留该行，否则新版本不会被提示。
+
 ### 只推源码，不触发发布
 
 本仓库的 `Android APK` 工作流把 push 验证与自动发布串在一起。只获得提交/推送源码的许可时，不应默认触发发布：
