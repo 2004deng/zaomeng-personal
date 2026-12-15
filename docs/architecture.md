@@ -167,9 +167,12 @@ flowchart LR
 Room 的查询上下文在 IO 上执行，但调用线程仍然阻塞，调用方必须在 `platformIoDispatcher` 上运行。
 HTTP 入口在鉴权之后通过 `configureStorageDispatch` 统一包裹 API 调用链，健康检查保留在请求调度器上；
 `withContext` 保持结构化取消与异常传播，不创建独立后台请求。`respondBytesWriter` 的写出协程同样在
-该 IO 上下文执行，SSE 仍按事件及时 flush，不缓存到响应结束。生产与开发两种 Ktor pipeline 均有
-单线程请求调度器下的存储阻塞、健康检查和 SSE 首帧回归测试，并验证服务端请求超时会取消
-IO 处理协程。该检查不把客户端关闭响应等同于服务端取消，也不声称同步 Room 桥接本身可被立即中断。
+该 IO 上下文执行，SSE 仍按事件及时 flush，不缓存到响应结束。回归测试在单线程请求调度器下覆盖
+存储阻塞、健康检查和 SSE 首帧，并以 Ktor `developmentMode` 的两种取值各跑一遍；这些 pipeline 由
+测试自行装配（手动调用 `configureStorageDispatch`），并不启动 `LocalBackendController` 的完整生产装配。
+请求超时用例在测试内安装 `withTimeout` 插件模拟服务端超时，只证明超时能传播到 IO 处理协程并结束它；
+生产装配目前未安装 `RequestTimeout`，取消依赖引擎与客户端超时。该检查不把客户端关闭响应等同于
+服务端取消，也不声称同步 Room 桥接本身可被立即中断。
 文档目录查询使用 `path >= prefix AND path < prefixEnd` 的半开区间，其中下界为 `目录路径 + "/"`、
 上界为 `目录路径 + "0"`，直接使用现有 BINARY 主键索引；不依赖 SQLite 的 `LIKE` 大小写语义，
 目录名中的 `%`、`_`、`!` 均按普通字符处理。列举、存在性检查、重命名及递归删除共用这一边界，

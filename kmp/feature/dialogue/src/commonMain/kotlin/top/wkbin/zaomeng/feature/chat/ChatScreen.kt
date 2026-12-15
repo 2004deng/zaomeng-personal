@@ -287,6 +287,12 @@ fun ChatScreen(
                             .widthIn(max = 1000.dp)
                             .fillMaxWidth(),
                     ) {
+                        if (showInlineError(state)) {
+                            ChatErrorBanner(
+                                message = state.error,
+                                onDismiss = viewModel::clearError,
+                            )
+                        }
                         if (searchOpen) {
                             ChatSearchResults(
                                 query = state.searchQuery,

@@ -173,7 +173,7 @@ class ChatViewModel(
             cancelLoadRequest()
             cancelToolRequest()
             streamEngine.cancel()
-            stopContinuousObserve(notice = "")
+            stopContinuousObserve()
             searchJob?.cancel()
             cancelRecoveryRequest()
             mutableState.value = ChatUiState(
@@ -193,7 +193,7 @@ class ChatViewModel(
         val restoreComposerDraft = targetChanged || current.session == null
         if (targetChanged || force) {
             streamEngine.cancel()
-            stopContinuousObserve(notice = "")
+            stopContinuousObserve()
             searchJob?.cancel()
             cancelRecoveryRequest()
         }
@@ -659,7 +659,7 @@ class ChatViewModel(
 
     fun pauseContinuousObserve() = continuousObserveController.pause()
 
-    private fun stopContinuousObserve(notice: String) =
+    private fun stopContinuousObserve(notice: String? = null) =
         continuousObserveController.stop(notice)
 
     fun retryLastSend() {

@@ -84,9 +84,33 @@ class ChatFailedSendTest {
             assertFalse(vm.state.value.sending)
             assertContains(vm.state.value.error, message)
             assertTrue(vm.state.value.notice.isBlank(), "连续旁观失败不能产生弹出通知")
+            assertTrue(showInlineError(vm.state.value), "连续旁观失败必须留在页面内错误提示里")
             assertNull(vm.state.value.pendingUserMessage)
             assertEquals(1, f.requests.size, "生成失败应暂停，不自动继续请求")
         }
+    }
+
+    @Test
+    fun `page keeps non-send errors visible until the user dismisses them`() = runTest(dispatcher) {
+        val f = Fixture()
+        val vm = viewModel(f)
+        vm.load("run", "session")
+        advanceUntilIdle()
+        vm.updateDraft("会失败的这句")
+        vm.send()
+        advanceUntilIdle()
+        val failedOperationId = vm.state.value.failedOperationId
+
+        // 失败待重发时再次发送：原先只有 Snackbar 会提示，现在必须留在页面上。
+        vm.send()
+        advanceUntilIdle()
+        assertTrue(showInlineError(vm.state.value), "非发送失败的报错也必须可见")
+        assertContains(vm.state.value.error, "重新发送")
+        assertEquals(failedOperationId, vm.state.value.failedOperationId, "错误提示不能清掉待重发的发送")
+
+        vm.clearError()
+        advanceUntilIdle()
+        assertFalse(showInlineError(vm.state.value))
     }
 
     @Test

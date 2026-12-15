@@ -42,10 +42,11 @@ internal class ContinuousObserveController(
     }
 
     fun pause() {
-        stop(notice = "")
+        stop()
     }
 
-    fun stop(notice: String) {
+    /** [notice] 为空表示静默停止：保留已有通知，不改写它。 */
+    fun stop(notice: String? = null) {
         scheduleJob?.cancel()
         scheduleJob = null
         sessionId = ""
@@ -55,7 +56,7 @@ internal class ContinuousObserveController(
             } else {
                 current.copy(
                     continuousObserveEnabled = false,
-                    notice = notice.ifBlank { current.notice },
+                    notice = notice ?: current.notice,
                 )
             }
         }
@@ -94,7 +95,7 @@ internal class ContinuousObserveController(
                 }
             },
             onFailure = {
-                stop(notice = "")
+                stop()
             },
         )
     }

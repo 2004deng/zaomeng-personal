@@ -32,17 +32,12 @@ fun Application.configureSecurity(authToken: String) {
 
     // 认证拦截器
     intercept(ApplicationCallPipeline.Call) {
-        val path = call.request.path()
-
-        // 健康检查端点不需要认证
-        if (path == "/api/web/health") {
+        // 健康检查端点与静态路径不需要认证
+        if (!isProtectedApiPath(call.request.path())) {
             return@intercept
         }
 
-        // API 路由需要认证
-        val isProtectedPath = path.startsWith("/api/web/") && path != "/api/web/health"
-
-        if (isProtectedPath && authToken.isNotBlank()) {
+        if (authToken.isNotBlank()) {
             val authorization = call.request.header(HttpHeaders.Authorization)
             val token = authorization?.removePrefix("Bearer ")?.trim()
 
