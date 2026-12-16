@@ -81,6 +81,9 @@ data class SessionListItem(
     @SerialName("card_greeting_index") val cardGreetingIndex: Int? = null,
 )
 
+/** 新建会话时从哪一章进入；空表示从开头开始。 */
+const val CHAPTER_ENTRY_NONE = ""
+
 /**
  * 会话 manifest 的持久化投影（创建会话时构造后落盘）。
  *
@@ -341,6 +344,8 @@ data class CreateDialogueSessionRequest(
     @SerialName("self_card_id") val selfCardId: String = "",
     @SerialName("self_profile") val selfProfile: JsonObject = JsonObject(emptyMap()),
     @SerialName("card_greeting_index") val cardGreetingIndex: Int? = null,
+    /** 从该章节进入剧情；为空表示从开头开始。 */
+    @SerialName("chapter_id") val chapterId: String = "",
 )
 
 @Serializable

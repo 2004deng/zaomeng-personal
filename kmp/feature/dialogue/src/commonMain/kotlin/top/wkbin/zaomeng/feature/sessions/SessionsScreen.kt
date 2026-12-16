@@ -89,6 +89,7 @@ import top.wkbin.zaomeng.data.api.DialogueSessionDto
 import top.wkbin.zaomeng.data.api.ReusableCardDto
 import top.wkbin.zaomeng.data.api.RunManifestDto
 import top.wkbin.zaomeng.data.api.expandSillyTavernNames
+import top.wkbin.zaomeng.data.api.ChapterDto
 import top.wkbin.zaomeng.platform.PlatformBackHandler
 import top.wkbin.zaomeng.platform.rememberDocumentPicker
 import top.wkbin.zaomeng.platform.rememberFileExporter
@@ -363,6 +364,7 @@ fun SessionsScreen(
                 state = state,
                 onDismiss = viewModel::closeCreateDialog,
                 onSelectRun = viewModel::selectRun,
+                onSelectChapter = viewModel::selectChapter,
                 onSelectMode = viewModel::selectMode,
                 onToggleParticipant = viewModel::toggleParticipant,
                 onSelectControlled = viewModel::selectControlledCharacter,
@@ -923,6 +925,7 @@ private fun NewSessionDialog(
     state: SessionsUiState,
     onDismiss: () -> Unit,
     onSelectRun: (String) -> Unit,
+    onSelectChapter: (String) -> Unit,
     onSelectMode: (String) -> Unit,
     onToggleParticipant: (String) -> Unit,
     onSelectControlled: (String) -> Unit,
@@ -979,6 +982,30 @@ private fun NewSessionDialog(
                         enabled = !state.creating && state.scopedRunId == null,
                         onSelect = onSelectRun,
                     )
+                }
+
+                if (state.chapterOptions.isNotEmpty()) {
+                    item {
+                        Text("从哪一章进入", style = COUITheme.textStyles.bodyM)
+                        Spacer(Modifier.height(6.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(state.chapterOptions, key = { chapter -> chapter.chapterId.ifBlank { "order-" + chapter.order } }) { chapter ->
+                                Chip(
+                                    selected = state.draft.chapterId == chapter.chapterId,
+                                    onClick = { onSelectChapter(chapter.chapterId) },
+                                    enabled = !state.creating,
+                                    label = "第" + chapter.order + "章",
+                                )
+                            }
+                        }
+                        Text(
+                            state.chapterOptions.firstOrNull { it.chapterId == state.draft.chapterId }
+                                ?.let { "从第" + it.order + "章《" + it.title + "》进入，之前的章节会作为前情提要。" }
+                                ?: "不选则从开头开始。",
+                            style = COUITheme.textStyles.bodyXS,
+                            color = COUITheme.colorScheme.labelSecondary,
+                        )
+                    }
                 }
 
                 if (state.openingPresets.isNotEmpty()) {

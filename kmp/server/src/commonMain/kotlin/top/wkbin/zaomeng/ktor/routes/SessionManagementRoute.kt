@@ -140,6 +140,7 @@ fun Route.sessionManagementRoutes(sessionService: SessionManagementService) {
                 selfCardId = request.selfCardId,
                 selfProfile = request.selfProfile,
                 cardGreetingIndex = request.cardGreetingIndex,
+                chapterId = request.chapterId,
             )
             call.respond(HttpStatusCode.Created, result)
         } catch (e: NoSuchElementException) {

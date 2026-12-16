@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeout
 import top.wkbin.zaomeng.data.AgentRepository
 import top.wkbin.zaomeng.data.api.AgentStepDto
 
@@ -24,6 +26,8 @@ data class AgentUiState(
     val running: Boolean = false,
     val error: String = "",
 )
+
+private const val AGENT_TIMEOUT_MS = 120_000L
 
 class AgentViewModel(private val agent: AgentRepository) : ViewModel() {
     private val mutableState = MutableStateFlow(AgentUiState())
@@ -45,20 +49,22 @@ class AgentViewModel(private val agent: AgentRepository) : ViewModel() {
             )
         }
         viewModelScope.launch {
-            runCatching { agent.run(message) }
-                .onSuccess { run ->
-                    mutableState.update {
-                        it.copy(
-                            running = false,
-                            messages = it.messages + AgentMessage("agent", run.message, run.steps, run.truncated),
-                        )
-                    }
+            try {
+                // 模型与工具链最多两分钟；卡住时不要无限禁用输入框。
+                val run = withTimeout(AGENT_TIMEOUT_MS) { agent.run(message) }
+                mutableState.update {
+                    it.copy(
+                        running = false,
+                        messages = it.messages + AgentMessage("agent", run.message, run.steps, run.truncated),
+                    )
                 }
-                .onFailure { error ->
-                    mutableState.update {
-                        it.copy(running = false, error = error.message ?: "这次没有改动成功，可以重说一遍。")
-                    }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                mutableState.update {
+                    it.copy(running = false, error = error.message ?: "这次没有改动成功，可以重说一遍。")
                 }
+            }
         }
     }
 }

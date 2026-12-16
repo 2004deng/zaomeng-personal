@@ -22,6 +22,8 @@ import okio.use
 import top.wkbin.zaomeng.data.api.ReusableCardDto
 import top.wkbin.zaomeng.data.api.RunManifestDto
 import top.wkbin.zaomeng.data.api.SessionRefDto
+import top.wkbin.zaomeng.data.api.ChapterDto
+import top.wkbin.zaomeng.data.ChapterRepository
 import top.wkbin.zaomeng.domain.sessions.CreateDialogueSessionCommand
 import top.wkbin.zaomeng.domain.sessions.CreateDialogueSessionUseCase
 import top.wkbin.zaomeng.domain.sessions.DeleteDialogueSessionUseCase
@@ -60,6 +62,8 @@ data class NewSessionDraft(
     val openingPresetId: String = "",
     val sceneProfile: JsonObject = JsonObject(emptyMap()),
     val selfProfile: JsonObject = JsonObject(emptyMap()),
+    /** 从该章节进入剧情；空表示从开头开始。 */
+    val chapterId: String = "",
 )
 
 enum class SessionsSort(val label: String) {
@@ -84,6 +88,7 @@ data class SessionsUiState(
     val scopedRunId: String? = null,
     val createDialogVisible: Boolean = false,
     val draft: NewSessionDraft = NewSessionDraft(),
+    val chapterOptions: List<ChapterDto> = emptyList(),
     val selectionMode: Boolean = false,
     val selectedSessionKeys: Set<String> = emptySet(),
     val deletingSelection: Boolean = false,
@@ -120,6 +125,7 @@ class SessionsViewModel(
     private val persona: PersonaRepository,
     private val createDialogueSession: CreateDialogueSessionUseCase,
     private val deleteDialogueSession: DeleteDialogueSessionUseCase,
+    private val chapters: ChapterRepository,
     private val cacheDir: Path,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(SessionsUiState())
@@ -337,6 +343,8 @@ class SessionsViewModel(
                 error = "",
             )
         }
+        // 打开对话框时就加载章节，否则用户看不到“从哪一章进入”。
+        loadChapters(selectedRunId)
     }
 
     fun closeCreateDialog() {
@@ -346,8 +354,36 @@ class SessionsViewModel(
 
     fun selectRun(runId: String) {
         if (state.value.creating) return
+        val sameRun = runId == state.value.draft.runId
         mutableState.update { current ->
-            current.copy(draft = newDraftForRun(current.runs, runId), error = "")
+            if (sameRun) {
+                // 重选同一本书只刷新章节，不清掉已经填好的人物、身份与开场预设。
+                current.copy(error = "")
+            } else {
+                current.copy(draft = newDraftForRun(current.runs, runId), error = "", chapterOptions = emptyList())
+            }
+        }
+        loadChapters(runId)
+    }
+
+    /** 新建会话时选择从哪一章进入；不选则从开头开始。 */
+    fun selectChapter(chapterId: String) {
+        if (state.value.creating) return
+        mutableState.update { current ->
+            current.copy(draft = current.draft.copy(chapterId = chapterId))
+        }
+    }
+
+    private var chapterJob: Job? = null
+
+    private fun loadChapters(runId: String) {
+        if (runId.isBlank()) return
+        chapterJob?.cancel()
+        chapterJob = viewModelScope.launch {
+            val list = runCatching { chapters.listChapters(runId) }.getOrDefault(emptyList())
+            // 切书后旧响应可能晚到，只接受当前书卷的结果。
+            if (state.value.draft.runId != runId) return@launch
+            mutableState.update { it.copy(chapterOptions = list.sortedBy { chapter -> chapter.order }) }
         }
     }
 
@@ -653,6 +689,7 @@ class SessionsViewModel(
                         selfCardId = draft.selfCardId,
                         selfCardProfile = draft.selfProfile,
                         cardGreetingIndex = cardGreetingIndex,
+                        chapterId = draft.chapterId,
                     ),
                 )
                 mutableState.update { current ->

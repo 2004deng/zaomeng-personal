@@ -106,6 +106,7 @@ class SessionRepositoryImpl(
         selfCardId: String,
         selfCardProfile: JsonObject,
         cardGreetingIndex: Int?,
+        chapterId: String,
     ): DialogueSessionDto = repositoryRequest {
         val inlineSelfProfile = buildJsonObject {
             if (selfName.isNotBlank()) put("display_name", kotlinx.serialization.json.JsonPrimitive(selfName))
@@ -125,6 +126,7 @@ class SessionRepositoryImpl(
             selfCardId = selfCardId,
             selfProfile = selfProfile,
             cardGreetingIndex = cardGreetingIndex,
+            chapterId = chapterId,
         )
         val session = ktorSessions.create(runId, payload)
         appPreferences.rememberSession(runId, session.sessionId)
@@ -632,6 +634,7 @@ class CreateDialogueSessionGatewayImpl(
         selfCardId = command.selfCardId,
         selfCardProfile = command.selfCardProfile,
         cardGreetingIndex = command.cardGreetingIndex,
+        chapterId = command.chapterId,
     )
 }
 

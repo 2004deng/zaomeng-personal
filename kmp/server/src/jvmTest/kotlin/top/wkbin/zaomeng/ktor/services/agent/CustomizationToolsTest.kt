@@ -14,7 +14,7 @@ import kotlin.test.assertTrue
 
 class CustomizationToolsTest {
     private fun service(): CustomizationService {
-        val directory = Files.createTempDirectory("zaomeng-agent-tools-").toString().toPath()
+        val directory = Files.createTempDirectory("zaomeng-agent-tools-").toAbsolutePath().toString().toPath()
         return CustomizationService(StorageService(directory))
     }
 

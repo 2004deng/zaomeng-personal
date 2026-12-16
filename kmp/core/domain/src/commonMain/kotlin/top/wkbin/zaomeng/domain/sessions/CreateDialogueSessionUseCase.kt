@@ -18,6 +18,8 @@ data class CreateDialogueSessionCommand(
     val selfCardId: String = "",
     val selfCardProfile: JsonObject = JsonObject(emptyMap()),
     val cardGreetingIndex: Int? = null,
+    /** 从该章节进入剧情；为空表示从开头开始。 */
+    val chapterId: String = "",
 )
 
 interface CreateDialogueSessionGateway {
@@ -66,6 +68,7 @@ class CreateDialogueSessionUseCase(
         selfStyle = selfStyle.trim(),
         sceneCardId = sceneCardId.trim(),
         selfCardId = selfCardId.trim(),
+        chapterId = chapterId.trim(),
     )
 
     private fun DialogueSessionDto.matches(command: CreateDialogueSessionCommand): Boolean =

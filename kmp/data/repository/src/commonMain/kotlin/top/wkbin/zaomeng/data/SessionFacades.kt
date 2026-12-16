@@ -45,6 +45,7 @@ interface SessionRepository {
         selfCardId: String = "",
         selfCardProfile: JsonObject = JsonObject(emptyMap()),
         cardGreetingIndex: Int? = null,
+        chapterId: String = "",
     ): DialogueSessionDto
 
     suspend fun getCardGreetings(runId: String): CardGreetingsDto

@@ -182,20 +182,25 @@ class DerivedOperationStore(private val storage: StorageService) {
                 }
                 return@forEach
             }
-            val claimed = transition(operation) { current ->
-                check(current.attempt == operation.attempt && current.ownerId == operation.ownerId) {
-                    "Derived operation changed during claim"
+            val claimed = try {
+                transition(operation) { current ->
+                    check(current.attempt == operation.attempt && current.ownerId == operation.ownerId) {
+                        "Derived operation changed during claim"
+                    }
+                    check(current.status == DerivedOperationStatus.PENDING || current.status == DerivedOperationStatus.RETRY_WAIT) {
+                        "Derived operation is not claimable: ${current.status}"
+                    }
+                    current.copy(
+                        status = DerivedOperationStatus.RUNNING,
+                        attempt = current.attempt + 1,
+                        ownerId = ownerId,
+                        failure = null,
+                        updatedAt = now,
+                    )
                 }
-                check(current.status == DerivedOperationStatus.PENDING || current.status == DerivedOperationStatus.RETRY_WAIT) {
-                    "Derived operation is not claimable: ${current.status}"
-                }
-                current.copy(
-                    status = DerivedOperationStatus.RUNNING,
-                    attempt = current.attempt + 1,
-                    ownerId = ownerId,
-                    failure = null,
-                    updatedAt = now,
-                )
+            } catch (_: IllegalStateException) {
+                // 并发下 correctLatest 等会把同一操作改成 SUPERSEDED：跳过它，而不是让后台 worker 抛未捕获异常。
+                return@forEach
             }
             return claimed
         }

@@ -136,6 +136,7 @@ class SessionManagementService(
         selfCardId: String = "",
         selfProfile: JsonObject = JsonObject(emptyMap()),
         cardGreetingIndex: Int? = null,
+        chapterId: String = "",
     ): JsonObject {
         val normalizedControlledCharacter = controlledCharacter.takeIf { mode == "act" }.orEmpty()
         if ((mode == "observe" || mode == "act") && participants.size < 2) {
@@ -150,6 +151,12 @@ class SessionManagementService(
         require(cardGreetingIndex == null || greetingCharacter != null) {
             "角色卡开场仅适用于未指定场景的单人加入对话。"
         }
+        require(chapterId.isBlank() || cardGreetingIndex == null) {
+            "从指定章节进入时不能再选角色卡开场。"
+        }
+        val entryContext = chapterId.takeIf { it.isNotBlank() }
+            ?.let { chapterEntryContext(runId, it) }
+            .orEmpty()
         val greeting = greetingCharacter?.let { character ->
             withContext(platformIoDispatcher) {
                 val card = readSillyTavernCard(runId)
@@ -201,13 +208,19 @@ class SessionManagementService(
                     getDialogueSession(runId, sessionId)
                 }
             }
-            val openingMessage = buildOpeningMessage(
+            val openingMessage = buildString {
+                if (entryContext.isNotBlank()) {
+                    append(entryContext)
+                    append("\n\n")
+                }
+                append(buildOpeningMessage(
                 mode = mode,
                 participants = participants,
                 controlledCharacter = normalizedControlledCharacter,
                 sceneProfile = sceneProfile,
                 selfProfile = selfProfile,
-            )
+                ))
+            }
             dialogueService.replyDialogueTurn(
                 runId = runId,
                 sessionId = sessionId,
@@ -256,6 +269,9 @@ class SessionManagementService(
     /**
      * 构造开场消息（对齐 Python build_scene_opening_message）
      */
+    private fun chapterEntryContext(runId: String, chapterId: String): String =
+        ChapterEntryContext.build(storageService.listChapters(runId), chapterId)
+
     private fun buildOpeningMessage(
         mode: String,
         participants: List<String>,

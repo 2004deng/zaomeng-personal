@@ -691,8 +691,8 @@ class DialogueService(
 
     /** 归档重试按轮查询，不再物化整段历史。 */
     private fun archivedTranscriptContainsTurn(runId: String, sessionId: String, turnId: String): Boolean =
-        runCatching { storageService.transcriptReader.readByTurnId(runId, sessionId, turnId).isNotEmpty() }
-            .getOrDefault(false)
+        // 归档损坏时不能当作“未提交”，否则重放会把同一回合再追加一次；让错误显式失败更安全。
+        storageService.transcriptReader.readByTurnId(runId, sessionId, turnId).isNotEmpty()
 
     private fun turnRecordExists(runId: String, sessionId: String, turnId: String): Boolean =
         runCatching {

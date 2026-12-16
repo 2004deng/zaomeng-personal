@@ -16,7 +16,8 @@ import top.wkbin.zaomeng.platform.nowIsoString
 class CustomizationService(private val storage: StorageService) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; prettyPrint = true }
     private val lock = SimpleLock()
-    private val path = "customization/overrides.json".toPath()
+    // 必须锚定到存储根：相对路径会写到进程工作目录，测试与真机都会写错地方。
+    private val path = storage.getStorageRoot() / "customization/overrides.json"
 
     fun get(): CustomizationDto = lock.withLock { read() }
 

@@ -10,14 +10,18 @@ import top.wkbin.zaomeng.data.api.TextRuleDto
 import top.wkbin.zaomeng.platform.PromptSource
 
 class CustomizationServiceTest {
-    private fun service(): CustomizationService {
-        val directory = Files.createTempDirectory("zaomeng-customization-").toString().toPath()
-        return CustomizationService(StorageService(directory))
-    }
+    private fun service(): CustomizationService = serviceIn(newDirectory())
+
+    private fun serviceIn(directory: okio.Path): CustomizationService =
+        CustomizationService(StorageService(directory))
+
+    private fun newDirectory(): okio.Path =
+        Files.createTempDirectory("zaomeng-customization-").toAbsolutePath().toString().toPath()
 
     @Test
     fun `overrides survive a save and reload`() {
-        val service = service()
+        val directory = newDirectory()
+        val service = serviceIn(directory)
         val saved = service.save(
             CustomizationDto(
                 style = mapOf("tone" to "冷峻"),
@@ -26,7 +30,7 @@ class CustomizationServiceTest {
             ),
         )
         assertNotEquals("", saved.updatedAt)
-        val reloaded = service()
+        val reloaded = serviceIn(directory)
         assertEquals("冷峻", reloaded.get().style["tone"])
         assertEquals("更冷峻的旁白", reloaded.promptOverride("dialogue/turn_system.yaml"))
         assertEquals("稍等，正在排队（429）", reloaded.applyTextRules("模型服务限流（429）"))
