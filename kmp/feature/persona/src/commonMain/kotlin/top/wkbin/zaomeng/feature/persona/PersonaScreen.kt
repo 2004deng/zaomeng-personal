@@ -107,6 +107,7 @@ fun PersonaScreen(
         onApplyAllRepairs = viewModel::applyAllRepairChanges,
         onRequestEvolution = { viewModel.requestEvolutionProposal() },
         onGeneratePortrait = viewModel::generatePortrait,
+        onLoadImageModels = viewModel::loadImageModels,
         onSave = viewModel::save,
         snackbarHostState = snackbarHostState,
         modifier = modifier,
@@ -135,6 +136,7 @@ fun PersonaContent(
     onApplyAllRepairs: () -> Unit,
     onRequestEvolution: () -> Unit,
     onGeneratePortrait: (prompt: String, model: String) -> Unit,
+    onLoadImageModels: () -> Unit,
     onSave: () -> Unit,
     snackbarHostState: SnackbarHostState,
     modifier: Modifier = Modifier,
@@ -204,6 +206,7 @@ fun PersonaContent(
         if (showPortraitDialog) {
             PortraitGenerateDialog(
                 state = state,
+                onLoadModels = onLoadImageModels,
                 onDismiss = { showPortraitDialog = false },
                 onConfirm = { prompt, model ->
                     showPortraitDialog = false
@@ -1106,6 +1109,7 @@ private fun VoicePreviewCard(
 @Composable
 private fun PortraitGenerateDialog(
     state: PersonaUiState,
+    onLoadModels: () -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (prompt: String, model: String) -> Unit,
 ) {
@@ -1132,10 +1136,25 @@ private fun PortraitGenerateDialog(
                 CouiTextField(
                     value = model,
                     onValueChange = { model = it },
-                    label = "生图模型（首次填写）",
+                    label = "生图模型",
                     enabled = !state.generatingPortrait,
                     singleLine = true,
                 )
+                TextButton(
+                    text = if (state.loadingImageModels) "拉取中…" else "拉取模型列表",
+                    onClick = onLoadModels,
+                    enabled = !state.loadingImageModels && !state.generatingPortrait,
+                    minWidth = 0.dp,
+                )
+                state.imageModels.take(12).forEach { candidate ->
+                    TextButton(
+                        text = candidate,
+                        onClick = { model = candidate },
+                        enabled = !state.generatingPortrait,
+                        minWidth = 0.dp,
+                        textStyle = COUITheme.textStyles.bodyXS,
+                    )
+                }
                 if (state.portraitError.isNotBlank()) {
                     Text(
                         state.portraitError,

@@ -58,6 +58,11 @@ class KtorPersonaClient(
         }
     }.body()
 
+    /** 拉取服务商的模型列表，供界面挑选生图模型。 */
+    suspend fun listImageModels(): ImageModelsDto = request { endpoint ->
+        http.client.get(endpoint.baseUrl.trimEnd('/') + "/api/web/images/models")
+    }.body()
+
     suspend fun getImageModel(): ImageModelDto = request { endpoint ->
         http.client.get(endpoint.baseUrl.trimEnd('/') + "/api/web/images/model")
     }.body()

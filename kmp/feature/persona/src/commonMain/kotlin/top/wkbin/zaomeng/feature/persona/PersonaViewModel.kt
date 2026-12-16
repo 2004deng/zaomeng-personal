@@ -67,6 +67,8 @@ data class PersonaUiState(
     /** 正在用生图模型生成人物立绘。 */
     val generatingPortrait: Boolean = false,
     val imageModel: String = "",
+    val imageModels: List<String> = emptyList(),
+    val loadingImageModels: Boolean = false,
     val portraitError: String = "",
     val hasLoaded: Boolean = false,
     val hasUnsavedChanges: Boolean = false,
@@ -93,6 +95,30 @@ class PersonaViewModel(
     val uiState: StateFlow<PersonaUiState> = _uiState.asStateFlow()
 
     private var loadJob: Job? = null
+
+    /** 拉取可用模型列表；失败只写 portraitError。 */
+    fun loadImageModels() {
+        if (_uiState.value.loadingImageModels) return
+        _uiState.update { it.copy(loadingImageModels = true, portraitError = "") }
+        viewModelScope.launch {
+            try {
+                val models = repository.listImageModels().models
+                _uiState.update {
+                    it.copy(
+                        loadingImageModels = false,
+                        imageModels = models,
+                        portraitError = if (models.isEmpty()) "接口没有返回任何模型。" else "",
+                    )
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.update {
+                    it.copy(loadingImageModels = false, portraitError = error.message ?: "拉取模型列表失败。")
+                }
+            }
+        }
+    }
 
     /**
      * 用生图模型生成人物立绘并写回头像。

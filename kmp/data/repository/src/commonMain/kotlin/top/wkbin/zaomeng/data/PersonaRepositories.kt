@@ -16,6 +16,8 @@ import top.wkbin.zaomeng.data.api.RelationDetailsDto
 import top.wkbin.zaomeng.data.api.SuggestPersonaFieldResponse
 import top.wkbin.zaomeng.data.api.WorldMemoryDto
 import top.wkbin.zaomeng.data.api.ImageModelDto
+import top.wkbin.zaomeng.data.api.AvailableModelsDto
+import top.wkbin.zaomeng.data.api.ImageModelsDto
 import top.wkbin.zaomeng.domain.run.RunReviewGateway
 
 class PersonaRepositoryImpl(
@@ -90,6 +92,8 @@ class PersonaRepositoryImpl(
                 avatarCache.keys.removeAll { key -> key.startsWith("$runId|$character|") }
             }
         }
+
+    override suspend fun listImageModels(): ImageModelsDto = repositoryRequest { ktorPersona.listImageModels() }
 
     override suspend fun getImageModel(): ImageModelDto = repositoryRequest { ktorPersona.getImageModel() }
 

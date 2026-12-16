@@ -13,3 +13,8 @@ data class GeneratePortraitRequest(
 data class ImageModelDto(
     val model: String = "",
 )
+/** 服务商可用的模型列表。 */
+@Serializable
+data class ImageModelsDto(
+    val models: List<String> = emptyList(),
+)

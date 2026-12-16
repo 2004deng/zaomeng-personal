@@ -285,6 +285,22 @@ class SettingsManagementService(
         }
     }
 
+    /** 用当前激活档案的地址与 Key 拉取模型列表，供生图挑选。 */
+    suspend fun discoverImageModels(): AvailableModelsDto {
+        val settings = storageService.readModelSettings()
+        val profile = settings?.profiles?.firstOrNull { it.profileId == settings.activeProfileId }
+            ?: settings?.profiles?.firstOrNull()
+            ?: throw IllegalStateException("请先配置模型接口地址。")
+        val endpoint = modelDiscoveryEndpoint(profile.baseUrl.orEmpty())
+        val key = modelApiKeyService.getApiKey(profile.profileId.orEmpty()).orEmpty()
+        val client = LlmClient(modelApiKeyService, storageService)
+        return try {
+            AvailableModelsDto(client.discoverModels(endpoint, key))
+        } finally {
+            client.close()
+        }
+    }
+
     suspend fun detectModelCapabilities(
         provider: String,
         model: String,

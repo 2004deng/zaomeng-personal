@@ -75,6 +75,16 @@ fun Route.settingsManagementRoutes(settingsService: SettingsManagementService) {
         }
     }
 
+    get("/api/web/images/models") {
+        try {
+            call.respond(settingsService.discoverImageModels())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            call.respondError(HttpStatusCode.BadGateway, e.message ?: "无法获取模型列表。")
+        }
+    }
+
     post("/api/web/settings/model/discover") {
         try {
             call.respond(settingsService.discoverModels(call.receive<DiscoverModelsRequest>()))
