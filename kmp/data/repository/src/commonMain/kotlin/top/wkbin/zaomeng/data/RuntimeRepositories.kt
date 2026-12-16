@@ -40,6 +40,7 @@ import top.wkbin.zaomeng.data.preferences.AppPreferencesRepository
 import top.wkbin.zaomeng.platform.SecureKeyValueStore
 import top.wkbin.zaomeng.platform.SecureStoreNames
 import top.wkbin.zaomeng.client.platform.clientBase64Encode
+import top.wkbin.zaomeng.data.api.KtorAgentClient
 
 class AppRuntimeRepositoryImpl(
     private val backend: BackendController,
@@ -100,6 +101,14 @@ class DiagnosticsRepositoryImpl(
     override suspend fun exportDiagnostics(destination: Sink): Long = repositoryRequest {
         ktorDiagnostics.export(destination)
     }
+}
+
+class AgentRepositoryImpl(
+    private val ktorAgent: KtorAgentClient,
+) : AgentRepository {
+    override suspend fun run(message: String) = repositoryRequest { ktorAgent.run(message) }
+
+    override suspend fun textRules() = repositoryRequest { ktorAgent.textRules() }
 }
 
 class PluginRepositoryImpl(

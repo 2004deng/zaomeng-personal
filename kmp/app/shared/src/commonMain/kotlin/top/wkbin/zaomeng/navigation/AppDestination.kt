@@ -55,6 +55,9 @@ data object StartupRecoverySettingsDestination : NavKey
 data object AppSupportSettingsDestination : NavKey
 
 @Serializable
+data object AgentDestination : NavKey
+
+@Serializable
 data class RunDetailDestination(val runId: String) : NavKey
 
 @Serializable

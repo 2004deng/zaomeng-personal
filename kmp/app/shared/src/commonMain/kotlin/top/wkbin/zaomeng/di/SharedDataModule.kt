@@ -56,6 +56,9 @@ import top.wkbin.zaomeng.domain.distill.DistillPlanningGateway
 import top.wkbin.zaomeng.domain.run.RunReviewGateway
 import top.wkbin.zaomeng.domain.sessions.CreateDialogueSessionGateway
 import top.wkbin.zaomeng.domain.sessions.DeleteDialogueSessionGateway
+import top.wkbin.zaomeng.data.AgentRepository
+import top.wkbin.zaomeng.data.AgentRepositoryImpl
+import top.wkbin.zaomeng.data.api.KtorAgentClient
 
 internal fun sharedDataModule(platform: AppPlatform) = module {
     single { AppPreferencesRepository(get()) }
@@ -85,6 +88,8 @@ internal fun sharedDataModule(platform: AppPlatform) = module {
     single<AppRuntimeRepository> { AppRuntimeRepositoryImpl(get(), get()) }
     single<ModelSettingsRepository> { ModelSettingsRepositoryImpl(get(), get()) }
     single<DiagnosticsRepository> { DiagnosticsRepositoryImpl(get()) }
+    single { KtorAgentClient(get(), get()) }
+    single<AgentRepository> { AgentRepositoryImpl(get()) }
     single<PluginRepository> { PluginRepositoryImpl(get()) }
     single<RunRepository> { get<RunRepositoryImpl>() }
     single<WorldMemoryRepository> { WorldMemoryRepositoryImpl(get()) }

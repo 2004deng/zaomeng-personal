@@ -27,6 +27,8 @@ import top.wkbin.zaomeng.ktor.routes.dialogueRoutes
 import top.wkbin.zaomeng.ktor.routes.dialogueStreamRoutes
 import top.wkbin.zaomeng.ktor.routes.healthRoute
 import top.wkbin.zaomeng.ktor.routes.personaRoutes
+import top.wkbin.zaomeng.ktor.routes.customizationRoutes
+import top.wkbin.zaomeng.ktor.routes.agentRoutes
 import top.wkbin.zaomeng.ktor.routes.originalKnowledgeRoutes
 import top.wkbin.zaomeng.ktor.routes.pluginBuilderRoutes
 import top.wkbin.zaomeng.ktor.routes.pluginOperationsRoutes
@@ -139,6 +141,8 @@ class LocalBackendController(
                     cardsManagementRoutes(services.cardsManagement)
                     personaRoutes(services.persona)
                     relationsRoutes(services.relations)
+                    customizationRoutes(services.customization)
+                    agentRoutes(services.agent)
                     runOperationsRoutes(services.runOperations)
                     worldMemoryRoutes(services.worldMemory)
                     originalKnowledgeRoutes(services.originalKnowledge, storage)

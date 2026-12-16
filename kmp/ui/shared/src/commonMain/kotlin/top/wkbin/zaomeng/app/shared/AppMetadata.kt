@@ -2,7 +2,7 @@ package top.wkbin.zaomeng.app.shared
 
 /** 跨平台应用元数据（替代 Android BuildConfig，三端一致）。 */
 object AppMetadata {
-    const val VERSION_NAME = "2.1.17-personal"
-    const val VERSION_CODE = 167
+    const val VERSION_NAME = "2.1.18-personal"
+    const val VERSION_CODE = 168
     const val BUILD_TIME_TEXT = "2026-12-16"
 }

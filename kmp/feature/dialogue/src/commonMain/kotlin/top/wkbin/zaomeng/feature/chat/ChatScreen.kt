@@ -131,6 +131,14 @@ fun ChatScreen(
     onSelectSession: (String) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    // 用户定制过的文案规则：进入聊天页时取一次，把报错改写成用户喜欢的说法。
+    val agent: top.wkbin.zaomeng.data.AgentRepository = org.koin.compose.koinInject()
+    val textRules by androidx.compose.runtime.produceState(emptyList<top.wkbin.zaomeng.data.api.TextRuleDto>()) {
+        value = runCatching { agent.textRules() }.getOrDefault(emptyList())
+    }
+    val shownError = textRules.fold(state.error) { text, rule ->
+        if (rule.pattern.isBlank()) text else text.replace(rule.pattern, rule.replacement)
+    }
     val wideLayout = isWideWindow()
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -270,7 +278,7 @@ fun ChatScreen(
             when {
                 state.loading -> ChatLoading(Modifier.padding(innerPadding))
                 state.session == null -> MissingChat(
-                    error = state.error,
+                    error = shownError,
                     onRetry = viewModel::refresh,
                     modifier = Modifier.padding(innerPadding),
                 )
@@ -289,7 +297,7 @@ fun ChatScreen(
                     ) {
                         if (showInlineError(state)) {
                             ChatErrorBanner(
-                                message = state.error,
+                                message = shownError,
                                 onDismiss = viewModel::clearError,
                             )
                         }

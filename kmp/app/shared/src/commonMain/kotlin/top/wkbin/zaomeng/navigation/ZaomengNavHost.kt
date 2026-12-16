@@ -74,6 +74,8 @@ import top.wkbin.zaomeng.feature.rundetail.RunDetailViewModel
 import top.wkbin.zaomeng.platform.PlatformBackHandler
 import top.wkbin.zaomeng.ui.coui.LocalCouiNavigationPadding
 import top.wkbin.zaomeng.ui.coui.isWideWindow
+import top.wkbin.zaomeng.feature.settings.AgentScreen
+import top.wkbin.zaomeng.feature.settings.AgentViewModel
 
 /** 窄屏使用底栏，宽屏使用侧栏。详情页保留各自的返回路径。 */
 @Composable
@@ -213,6 +215,7 @@ fun ZaomengNavHost(
                     onOpenAppearance = { backStack.add(AppearanceSettingsDestination) },
                     onOpenStartupRecovery = { backStack.add(StartupRecoverySettingsDestination) },
                     onOpenAppSupport = { backStack.add(AppSupportSettingsDestination) },
+                    onOpenAgent = { backStack.add(AgentDestination) },
                 )
             }
             entry(ChatDisplaySettingsDestination) {
@@ -262,6 +265,10 @@ fun ZaomengNavHost(
                     viewModel = viewModel,
                     onBack = popBack,
                 )
+            }
+            entry(AgentDestination) {
+                val viewModel: AgentViewModel = koinViewModel()
+                AgentScreen(viewModel = viewModel, onBack = popBack)
             }
             entry(CardLibraryDestination) {
                 val viewModel: CardLibraryViewModel = koinViewModel()

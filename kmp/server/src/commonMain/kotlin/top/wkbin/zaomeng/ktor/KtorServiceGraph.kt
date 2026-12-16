@@ -5,9 +5,13 @@ import top.wkbin.zaomeng.db.DomainStore
 import top.wkbin.zaomeng.db.RoomDocumentStore
 import top.wkbin.zaomeng.db.buildZaomengDatabase
 import top.wkbin.zaomeng.ktor.services.*
+import top.wkbin.zaomeng.ktor.services.agent.AgentRunner
+import top.wkbin.zaomeng.ktor.services.agent.AgentService
+import top.wkbin.zaomeng.ktor.services.agent.CustomizationTools
 
 /** Application-scoped Ktor services. Routes receive dependencies from this graph. */
 class KtorServiceGraph(platform: ServerPlatform) {
+    // 定制对话：模型决定动作，工具改定制覆盖层。
     private val database = buildZaomengDatabase(platform.databaseBuilder())
     private val documentStore = RoomDocumentStore(database)
     val storage = StorageService(
@@ -18,8 +22,13 @@ class KtorServiceGraph(platform: ServerPlatform) {
     val modelRequests = ModelRequestDiagnostics()
     val diagnostics = DiagnosticsService(storage.getStorageRoot(), storage, modelRequests)
     val modelApiKeys = ModelApiKeyService(platform.secureStore())
-    val promptLoader = PromptLoader(platform.promptSource)
+    val customization = CustomizationService(storage)
+    val promptLoader = PromptLoader(OverridingPromptSource(platform.promptSource, customization))
     val llm = LlmClient(modelApiKeys, storage, requestDiagnostics = modelRequests)
+    val agent = AgentService(
+        model = AgentRunner(llm)::complete,
+        tools = CustomizationTools.build(customization),
+    )
     val characterDiscovery = CharacterDiscoveryService { messages ->
         val response = llm.chatCompletion(
             messages = messages,

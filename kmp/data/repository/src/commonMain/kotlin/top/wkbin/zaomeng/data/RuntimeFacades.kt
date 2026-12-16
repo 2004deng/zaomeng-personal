@@ -45,6 +45,14 @@ interface DiagnosticsRepository {
     suspend fun exportDiagnostics(destination: Sink): Long
 }
 
+/** 定制造梦的对话：一句话交给后端 agent，返回它做的改动。 */
+interface AgentRepository {
+    suspend fun run(message: String): top.wkbin.zaomeng.data.api.AgentRunDto
+
+    /** 当前生效的文案规则，用于把界面里的报错改成用户喜欢的说法。 */
+    suspend fun textRules(): List<top.wkbin.zaomeng.data.api.TextRuleDto>
+}
+
 interface PluginRepository {
     suspend fun listPlugins(): List<PluginDto>
     suspend fun refreshPlugins(): List<PluginDto>

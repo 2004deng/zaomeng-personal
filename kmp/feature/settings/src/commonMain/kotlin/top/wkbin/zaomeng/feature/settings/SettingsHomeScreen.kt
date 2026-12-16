@@ -38,6 +38,7 @@ fun SettingsHomeScreen(
     onOpenAppearance: () -> Unit,
     onOpenStartupRecovery: () -> Unit,
     onOpenAppSupport: () -> Unit,
+    onOpenAgent: () -> Unit,
     preferencesRepository: AppPreferencesRepository = koinInject(),
 ) {
     val preferences by preferencesRepository.preferences.collectAsStateWithLifecycle(
@@ -106,6 +107,14 @@ fun SettingsHomeScreen(
                             summary = "打开应用后执行的操作。",
                             icon = COUIIcons.Backup,
                             onClick = onOpenStartupRecovery,
+                        )
+                    }
+                    item {
+                        SettingsArrowRow(
+                            title = "定制造梦",
+                            summary = "用对话改文风、提示词和报错文案。",
+                            icon = COUIIcons.Tune,
+                            onClick = onOpenAgent,
                         )
                     }
                     item {

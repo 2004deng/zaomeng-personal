@@ -22,6 +22,7 @@ import top.wkbin.zaomeng.feature.settings.PluginsViewModel
 import top.wkbin.zaomeng.feature.settings.SettingsViewModel
 import top.wkbin.zaomeng.feature.storyrecap.StoryRecapViewModel
 import top.wkbin.zaomeng.feature.timeline.WorldTimelineViewModel
+import top.wkbin.zaomeng.feature.settings.AgentViewModel
 
 internal fun sharedViewModelModule(platform: AppPlatform) = module {
     viewModel { BookshelfViewModel(get(), get(), get(), get()) }
@@ -37,6 +38,7 @@ internal fun sharedViewModelModule(platform: AppPlatform) = module {
     }
     viewModel { ChatViewModel(get(), get(), get(), get(), get(), get()) }
     viewModel { SettingsViewModel(get(), get(), get()) }
+    viewModel { AgentViewModel(get()) }
     viewModel { ModelProfilesViewModel(get()) }
     viewModel { PluginsViewModel(get()) }
     viewModel { PluginBuilderViewModel(get()) }
