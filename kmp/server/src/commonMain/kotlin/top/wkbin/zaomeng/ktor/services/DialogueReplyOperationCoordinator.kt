@@ -102,6 +102,7 @@ class DialogueReplyOperationCoordinator(private val storage: StorageService) {
             )) {
                 is OperationClaim.Replay -> {
                     mutex.unlock()
+                    pruneMutex(key, mutex)
                     ReplyOperationBegin.Replay(claim.receipt, manifest)
                 }
                 is OperationClaim.Conflict -> throw DialogueOperationException(
@@ -129,6 +130,7 @@ class DialogueReplyOperationCoordinator(private val storage: StorageService) {
             }
         } catch (error: Throwable) {
             mutex.unlock()
+            pruneMutex(key, mutex)
             throw error
         }
     }
@@ -208,6 +210,18 @@ class DialogueReplyOperationCoordinator(private val storage: StorageService) {
     fun release(lease: ActiveReplyOperation) {
         registryLock.withLock { active -= lease.key }
         lease.mutex.unlock()
+        pruneMutex(lease.key, lease.mutex)
+    }
+
+    /** 会话空闲后移除互斥量，避免 mutexes 随会话数无限增长。 */
+    private fun pruneMutex(key: String, mutex: Mutex) {
+        registryLock.withLock {
+            if (mutexes[key] !== mutex) return@withLock
+            // 还有人排队或持有时跳过；tryLock 成功说明确实空闲。
+            if (!mutex.tryLock()) return@withLock
+            mutex.unlock()
+            mutexes.remove(key)
+        }
     }
 
     fun outcome(

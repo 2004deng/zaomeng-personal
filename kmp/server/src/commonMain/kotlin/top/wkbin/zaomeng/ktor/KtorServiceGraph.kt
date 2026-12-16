@@ -25,6 +25,12 @@ class KtorServiceGraph(platform: ServerPlatform) {
     val customization = CustomizationService(storage)
     val promptLoader = PromptLoader(OverridingPromptSource(platform.promptSource, customization))
     val llm = LlmClient(modelApiKeys, storage, requestDiagnostics = modelRequests)
+    val images = ImageGenerationService(
+        storage = storage,
+        apiKey = {
+            modelApiKeys.getApiKey(storage.readModelSettings()?.activeProfileId?.ifBlank { "default" } ?: "default")
+        },
+    )
     val agent = AgentService(
         model = AgentRunner(llm)::complete,
         tools = CustomizationTools.build(customization),

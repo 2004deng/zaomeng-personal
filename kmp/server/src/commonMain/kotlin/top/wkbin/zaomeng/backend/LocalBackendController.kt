@@ -139,7 +139,7 @@ class LocalBackendController(
                     chapterManagementRoutes(services.chapterManagement)
                     cardRoutes(services.cards)
                     cardsManagementRoutes(services.cardsManagement)
-                    personaRoutes(services.persona)
+                    personaRoutes(services.persona, services.images)
                     relationsRoutes(services.relations)
                     customizationRoutes(services.customization)
                     agentRoutes(services.agent)

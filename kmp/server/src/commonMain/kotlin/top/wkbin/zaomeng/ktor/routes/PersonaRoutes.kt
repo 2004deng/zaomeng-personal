@@ -19,8 +19,21 @@ import top.wkbin.zaomeng.ktor.models.SuggestPersonaFieldRequest
 import top.wkbin.zaomeng.ktor.services.PersonaService
 import top.wkbin.zaomeng.ktor.services.CardMetadataChangedException
 import top.wkbin.zaomeng.data.api.UpdateSillyTavernCardMetadataRequest
+import top.wkbin.zaomeng.data.api.GeneratePortraitRequest
+import top.wkbin.zaomeng.data.api.ImageModelDto
+import top.wkbin.zaomeng.ktor.services.ImageGenerationService
 
-fun Route.personaRoutes(service: PersonaService) {
+fun Route.personaRoutes(service: PersonaService, images: ImageGenerationService) {
+    route("/api/web/images") {
+        get("/model") {
+            call.respond(ImageModelDto(images.imageModel()))
+        }
+        put("/model") {
+            val request = call.receive<ImageModelDto>()
+            images.saveImageModel(request.model)
+            call.respond(ImageModelDto(images.imageModel()))
+        }
+    }
     route("/api/web/runs/{run_id}/personas/{character}") {
         get {
             personaCall { runId, character ->
@@ -66,6 +79,13 @@ fun Route.personaRoutes(service: PersonaService) {
                     part.release()
                 }
                 call.respond(service.saveAvatar(runId, character, requireNotNull(bytes) { "Avatar file is required." }))
+            }
+        }
+        post("/avatar/generate") {
+            personaCall { runId, character ->
+                val request = call.receive<GeneratePortraitRequest>()
+                val bytes = withContext(platformIoDispatcher) { images.generate(request.prompt) }
+                call.respond(service.saveAvatar(runId, character, bytes))
             }
         }
         get("/avatar") {

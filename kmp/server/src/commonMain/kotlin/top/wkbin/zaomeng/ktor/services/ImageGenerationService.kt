@@ -1,0 +1,108 @@
+package top.wkbin.zaomeng.ktor.services
+
+import io.ktor.client.HttpClient
+import io.ktor.client.call.body
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.contentType
+import io.ktor.http.isSuccess
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import okio.ByteString.Companion.decodeBase64
+import okio.Path.Companion.toPath
+import top.wkbin.zaomeng.platform.createHttpClientEngine
+import top.wkbin.zaomeng.platform.platformIoDispatcher
+
+/** 生图结果：base64 或可下载 URL，二者取其一。 */
+internal data class GeneratedImage(val bytes: ByteArray)
+
+/**
+ * 调用 OpenAI 兼容的 `images/generations`（商汤日日新走 token.sensenova.cn 的这一支）。
+ *
+ * 模型名存在 `settings/image-model.txt`：与对话模型分开，避免混用。
+ */
+class ImageGenerationService(
+    private val storage: StorageService,
+    private val apiKey: () -> String?,
+    private val httpClient: HttpClient = HttpClient(createHttpClientEngine()) { expectSuccess = false },
+) {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    fun imageModel(): String =
+        runCatching { storage.readTextOrNull(IMAGE_MODEL_FILE)?.trim().orEmpty() }.getOrDefault("")
+
+    fun saveImageModel(model: String) {
+        val normalized = model.trim().take(120)
+        require(normalized.isNotEmpty()) { "生图模型不能为空。" }
+        storage.mkdirs(requireNotNull(IMAGE_MODEL_FILE.parent))
+        storage.writeTextAtomically(IMAGE_MODEL_FILE, normalized)
+    }
+
+    suspend fun generate(prompt: String, size: String = "1024x1024"): ByteArray = withContext(platformIoDispatcher) {
+        val trimmed = prompt.trim()
+        require(trimmed.isNotEmpty()) { "请先写下画面描述。" }
+        val settings = storage.readModelSettings() ?: throw IllegalStateException("请先配置模型接口地址。")
+        val model = imageModel().ifBlank { throw IllegalStateException("请先在模型设置里填写生图模型名。") }
+        val activeProfile = settings.profiles.firstOrNull { it.profileId == settings.activeProfileId }
+            ?: settings.profiles.firstOrNull()
+        val baseUrl = activeProfile?.baseUrl?.trim()?.trimEnd('/').orEmpty()
+        require(baseUrl.isNotEmpty()) { "缺少模型接口地址。" }
+        val key = apiKey() ?: throw IllegalStateException("缺少 API Key。")
+        val response = httpClient.post(baseUrl + "/images/generations") {
+            header(HttpHeaders.Authorization, "Bearer " + key)
+            contentType(ContentType.Application.Json)
+            setBody(buildString {
+                append("{\"model\":\"").append(escape(model))
+                append("\",\"prompt\":\"").append(escape(trimmed))
+                append("\",\"n\":1,\"size\":\"").append(escape(size))
+                append("\",\"response_format\":\"b64_json\"}")
+            })
+        }
+        if (!response.status.isSuccess()) {
+            throw IllegalStateException("生图失败：HTTP " + response.status.value + " " + response.bodyAsText().take(200))
+        }
+        val payload = json.decodeFromString<ImageResponse>(response.bodyAsText())
+        val first = payload.data.firstOrNull() ?: throw IllegalStateException("生图接口没有返回图片。")
+        first.b64Json?.let { return@withContext decodeBase64(it) }
+        val url = first.url?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("生图接口没有返回图片。")
+        val download = httpClient.get(url)
+        if (!download.status.isSuccess()) throw IllegalStateException("图片下载失败：HTTP " + download.status.value)
+        download.body<ByteArray>()
+    }
+
+    @Serializable
+    private data class ImageResponse(val data: List<ImageItem> = emptyList())
+
+    @Serializable
+    private data class ImageItem(
+        @SerialName("b64_json") val b64Json: String? = null,
+        val url: String? = null,
+    )
+
+    private companion object {
+        val IMAGE_MODEL_FILE = "settings/image-model.txt".toPath()
+
+        fun escape(value: String): String = buildString {
+            value.forEach { c ->
+                when (c) {
+                    '"' -> append("\\\"")
+                    '\\' -> append("\\\\")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    else -> if (c < ' ') append(" ") else append(c)
+                }
+            }
+        }
+
+        fun decodeBase64(value: String): ByteArray = value.decodeBase64()?.toByteArray()
+            ?: throw IllegalStateException("生图接口返回的 base64 无法解析。")
+    }
+}

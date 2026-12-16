@@ -9,6 +9,7 @@ import top.wkbin.zaomeng.data.api.PersonaReviewDto
 import top.wkbin.zaomeng.data.api.SillyTavernCardMetadataDto
 import top.wkbin.zaomeng.data.api.UpdateSillyTavernCardMetadataRequest
 import top.wkbin.zaomeng.data.api.SuggestPersonaFieldResponse
+import top.wkbin.zaomeng.data.api.ImageModelDto
 
 interface PersonaRepository {
     suspend fun getPersona(runId: String, character: String): PersonaReviewDto
@@ -28,6 +29,13 @@ interface PersonaRepository {
     suspend fun deletePersona(runId: String, character: String): DeleteStatusDto
     suspend fun uploadPersonaAvatar(runId: String, character: String, bytes: ByteArray): PersonaAvatarDto
     suspend fun getPersonaAvatar(runId: String, character: String, version: String): ByteArray?
+
+    /** 用生图模型生成人物立绘；成功后头像缓存失效。 */
+    suspend fun generatePersonaAvatar(runId: String, character: String, prompt: String): PersonaAvatarDto
+
+    suspend fun getImageModel(): ImageModelDto
+
+    suspend fun saveImageModel(model: String): ImageModelDto
     suspend fun suggestPersonaField(runId: String, character: String, field: String): SuggestPersonaFieldResponse
     suspend fun getEvolutionProposal(
         runId: String,

@@ -69,6 +69,7 @@ import top.wkbin.zaomeng.ui.coui.CouiAlertDialog
 import top.wkbin.zaomeng.ui.coui.CouiPageScaffold
 import top.wkbin.zaomeng.ui.coui.CouiTopBarStyle
 import top.wkbin.zaomeng.ui.coui.isWideWindow
+import top.wkbin.zaomeng.ui.coui.CouiTextField
 
 @Composable
 fun PersonaScreen(
@@ -105,6 +106,7 @@ fun PersonaScreen(
         onApplyRepair = viewModel::applyRepairChange,
         onApplyAllRepairs = viewModel::applyAllRepairChanges,
         onRequestEvolution = { viewModel.requestEvolutionProposal() },
+        onGeneratePortrait = viewModel::generatePortrait,
         onSave = viewModel::save,
         snackbarHostState = snackbarHostState,
         modifier = modifier,
@@ -132,6 +134,7 @@ fun PersonaContent(
     onApplyRepair: (PersonaRepairChangeDto) -> Unit,
     onApplyAllRepairs: () -> Unit,
     onRequestEvolution: () -> Unit,
+    onGeneratePortrait: (prompt: String, model: String) -> Unit,
     onSave: () -> Unit,
     snackbarHostState: SnackbarHostState,
     modifier: Modifier = Modifier,
@@ -142,6 +145,7 @@ fun PersonaContent(
         }
     }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    var showPortraitDialog by rememberSaveable { mutableStateOf(false) }
     val tts = rememberPlatformTts()
 
     CouiPageScaffold(
@@ -169,6 +173,12 @@ fun PersonaContent(
                     }
                 }
             }
+            TextButton(
+                text = "立绘",
+                onClick = { showPortraitDialog = true },
+                enabled = state.hasLoaded && !state.isBusy && !state.generatingPortrait,
+                minWidth = 0.dp,
+            )
             IconButton(onClick = onRetry, enabled = !state.isBusy) {
                 Icon(COUIIcons.Refresh, contentDescription = "重新载入")
             }
@@ -191,6 +201,16 @@ fun PersonaContent(
         },
     ) { scope ->
         val contentModifier = Modifier.fillMaxSize().padding(scope.contentPadding)
+        if (showPortraitDialog) {
+            PortraitGenerateDialog(
+                state = state,
+                onDismiss = { showPortraitDialog = false },
+                onConfirm = { prompt, model ->
+                    showPortraitDialog = false
+                    onGeneratePortrait(prompt, model)
+                },
+            )
+        }
         if (confirmDelete) {
             CouiAlertDialog(
                 onDismissRequest = { if (!state.isDeleting) confirmDelete = false },
@@ -1080,4 +1100,57 @@ private fun VoicePreviewCard(
             }
         }
     }
+}
+
+/** 生成立绘：一句画面描述 + 生图模型（首次填写，之后沿用）。 */
+@Composable
+private fun PortraitGenerateDialog(
+    state: PersonaUiState,
+    onDismiss: () -> Unit,
+    onConfirm: (prompt: String, model: String) -> Unit,
+) {
+    var prompt by rememberSaveable { mutableStateOf("") }
+    var model by rememberSaveable { mutableStateOf(state.imageModel) }
+    CouiAlertDialog(
+        onDismissRequest = { if (!state.generatingPortrait) onDismiss() },
+        title = "生成人物立绘",
+        confirmText = if (state.generatingPortrait) "生成中" else "生成",
+        onConfirm = { onConfirm(prompt, model) },
+        confirmEnabled = !state.generatingPortrait && prompt.isNotBlank(),
+        dismissText = "取消",
+        onDismiss = { if (!state.generatingPortrait) onDismiss() },
+        body = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                CouiTextField(
+                    value = prompt,
+                    onValueChange = { prompt = it },
+                    label = "画面描述",
+                    enabled = !state.generatingPortrait,
+                    singleLine = false,
+                    maxLines = 4,
+                )
+                CouiTextField(
+                    value = model,
+                    onValueChange = { model = it },
+                    label = "生图模型（首次填写）",
+                    enabled = !state.generatingPortrait,
+                    singleLine = true,
+                )
+                if (state.portraitError.isNotBlank()) {
+                    Text(
+                        state.portraitError,
+                        style = COUITheme.textStyles.bodyXS,
+                        color = COUITheme.colorScheme.error,
+                    )
+                }
+                if (state.generatingPortrait) {
+                    Text(
+                        "正在生成，通常需要几秒到一分钟。",
+                        style = COUITheme.textStyles.bodyXS,
+                        color = COUITheme.colorScheme.labelSecondary,
+                    )
+                }
+            }
+        },
+    )
 }

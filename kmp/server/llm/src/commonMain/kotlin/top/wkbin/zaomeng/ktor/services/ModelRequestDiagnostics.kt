@@ -233,6 +233,16 @@ class ModelRequestDiagnostics {
             }
             recent.addLast(record)
             while (recent.size > MAX_RECENT_RECORDS) recent.removeFirst()
+            // 会话级缓存只用于对比“上一次请求”；限制条数，避免随会话数无限增长。
+            while (latestBySession.size > MAX_SESSION_CACHE) {
+                val oldest = latestBySession.minByOrNull { it.value.sequence }?.key ?: break
+                latestBySession.remove(oldest)
+                baselineBySession.remove(oldest)
+            }
+            while (baselineBySession.size > MAX_SESSION_CACHE) {
+                val oldest = baselineBySession.minByOrNull { it.value.sequence }?.key ?: break
+                baselineBySession.remove(oldest)
+            }
         }
     }
 
@@ -276,5 +286,6 @@ class ModelRequestDiagnostics {
 
     private companion object {
         const val MAX_RECENT_RECORDS = 40
+        const val MAX_SESSION_CACHE = 64
     }
 }

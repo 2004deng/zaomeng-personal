@@ -1,5 +1,6 @@
 package top.wkbin.zaomeng.ktor.services
 
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -28,6 +29,7 @@ import top.wkbin.zaomeng.platform.PlatformLog
 import top.wkbin.zaomeng.platform.dumpYaml
 import top.wkbin.zaomeng.platform.nowIsoString
 import top.wkbin.zaomeng.platform.parseYaml
+import top.wkbin.zaomeng.platform.SimpleLock
 
 class PersonaService(
     private val storage: StorageService,
@@ -35,6 +37,8 @@ class PersonaService(
     private val prompts: PromptLoader? = null,
     private val relations: RelationsService,
 ) {
+    /** 校对事件文件的读-改-写锁。 */
+    private val reviewEventLock = SimpleLock()
     fun updateCardMetadata(runId: String, character: String, request: UpdateSillyTavernCardMetadataRequest) =
         SillyTavernImport(storage).updateCardMetadata(runId, character, request)
 
@@ -290,31 +294,34 @@ class PersonaService(
     private fun appendPersonaReviewEvent(runId: String, character: String, fields: Map<String, String>) {
         val note = fields["review_note"]?.trim().orEmpty()
         if (note.isEmpty()) return
-        val eventFile = storage.getRunDirectory(runId) / "artifacts/persona-review-events.json"
-        val existing = if (storage.isFile(eventFile)) {
-            runCatching {
-                json.parseToJsonElement(storage.readText(eventFile)).jsonObject["events"]?.jsonArray
-            }.getOrNull().orEmpty()
-        } else {
-            JsonArray(emptyList())
+        // 事件文件是读-改-写：并发保存时必须串行，否则整条事件会丢失。
+        reviewEventLock.withLock {
+            val eventFile = storage.getRunDirectory(runId) / "artifacts/persona-review-events.json"
+            val existing = if (storage.isFile(eventFile)) {
+                runCatching {
+                    json.parseToJsonElement(storage.readText(eventFile)).jsonObject["events"]?.jsonArray
+                }.getOrNull().orEmpty()
+            } else {
+                JsonArray(emptyList())
+            }
+            val event = buildJsonObject {
+                put("character", character)
+                put("note", note.take(4_000))
+                put("source", fields["review_source"]?.trim().orEmpty().ifBlank { "unknown" })
+                put("saved_at", nowIsoString())
+                put("changed_fields", buildJsonArray {
+                    fields.keys
+                        .filterNot { it == "review_note" || it == "review_source" }
+                        .sorted()
+                        .forEach { add(JsonPrimitive(it)) }
+                })
+            }
+            val events = existing.takeLast(199) + event
+            eventFile.parent?.let(storage::mkdirs)
+            storage.writeTextAtomically(eventFile, json.encodeToString(JsonObject.serializer(), buildJsonObject {
+                put("events", buildJsonArray { events.forEach(::add) })
+            }))
         }
-        val event = buildJsonObject {
-            put("character", character)
-            put("note", note.take(4_000))
-            put("source", fields["review_source"]?.trim().orEmpty().ifBlank { "unknown" })
-            put("saved_at", nowIsoString())
-            put("changed_fields", buildJsonArray {
-                fields.keys
-                    .filterNot { it == "review_note" || it == "review_source" }
-                    .sorted()
-                    .forEach { add(JsonPrimitive(it)) }
-            })
-        }
-        val events = existing.takeLast(199) + event
-        eventFile.parent?.let(storage::mkdirs)
-        storage.writeTextAtomically(eventFile, json.encodeToString(JsonObject.serializer(), buildJsonObject {
-            put("events", buildJsonArray { events.forEach(::add) })
-        }))
     }
 
     fun getQualityReport(runId: String, character: String): PersonaQualityReportDto {

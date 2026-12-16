@@ -64,6 +64,10 @@ data class PersonaUiState(
     val isSaving: Boolean = false,
     val isDeleting: Boolean = false,
     val suggestingField: String? = null,
+    /** 正在用生图模型生成人物立绘。 */
+    val generatingPortrait: Boolean = false,
+    val imageModel: String = "",
+    val portraitError: String = "",
     val hasLoaded: Boolean = false,
     val hasUnsavedChanges: Boolean = false,
     val deleted: Boolean = false,
@@ -89,6 +93,39 @@ class PersonaViewModel(
     val uiState: StateFlow<PersonaUiState> = _uiState.asStateFlow()
 
     private var loadJob: Job? = null
+
+    /**
+     * 用生图模型生成人物立绘并写回头像。
+     *
+     * [model] 非空时先保存模型名，方便第一次使用；失败只写 [PersonaUiState.portraitError]，不弹窗。
+     */
+    fun generatePortrait(prompt: String, model: String) {
+        val snapshot = _uiState.value
+        if (snapshot.generatingPortrait) return
+        if (snapshot.runId.isBlank() || snapshot.character.isBlank()) return
+        if (prompt.isBlank()) {
+            _uiState.update { it.copy(portraitError = "请先写下画面描述。") }
+            return
+        }
+        _uiState.update { it.copy(generatingPortrait = true, portraitError = "") }
+        viewModelScope.launch {
+            try {
+                if (model.isNotBlank()) {
+                    repository.saveImageModel(model)
+                    _uiState.update { it.copy(imageModel = model.trim()) }
+                }
+                repository.generatePersonaAvatar(snapshot.runId, snapshot.character, prompt)
+                _uiState.update { it.copy(generatingPortrait = false) }
+                load(snapshot.runId, snapshot.character)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.update {
+                    it.copy(generatingPortrait = false, portraitError = error.message ?: "生图失败，请稍后重试。")
+                }
+            }
+        }
+    }
 
     fun load(runId: String, character: String) {
         val normalizedRunId = runId.trim()

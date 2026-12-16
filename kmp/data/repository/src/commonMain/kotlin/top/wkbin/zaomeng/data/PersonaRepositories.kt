@@ -15,6 +15,7 @@ import top.wkbin.zaomeng.data.api.UpdateSillyTavernCardMetadataRequest
 import top.wkbin.zaomeng.data.api.RelationDetailsDto
 import top.wkbin.zaomeng.data.api.SuggestPersonaFieldResponse
 import top.wkbin.zaomeng.data.api.WorldMemoryDto
+import top.wkbin.zaomeng.data.api.ImageModelDto
 import top.wkbin.zaomeng.domain.run.RunReviewGateway
 
 class PersonaRepositoryImpl(
@@ -82,6 +83,18 @@ class PersonaRepositoryImpl(
         avatarCache[key]?.let { return it }
         return repositoryRequest { ktorPersona.getAvatar(runId, character)?.also { avatarCache[key] = it } }
     }
+
+    override suspend fun generatePersonaAvatar(runId: String, character: String, prompt: String): PersonaAvatarDto =
+        repositoryRequest {
+            ktorPersona.generateAvatar(runId, character, prompt).also {
+                avatarCache.keys.removeAll { key -> key.startsWith("$runId|$character|") }
+            }
+        }
+
+    override suspend fun getImageModel(): ImageModelDto = repositoryRequest { ktorPersona.getImageModel() }
+
+    override suspend fun saveImageModel(model: String): ImageModelDto =
+        repositoryRequest { ktorPersona.saveImageModel(model) }
 
     override suspend fun suggestPersonaField(
         runId: String,

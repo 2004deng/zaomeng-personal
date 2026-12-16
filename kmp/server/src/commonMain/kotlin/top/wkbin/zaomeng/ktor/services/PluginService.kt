@@ -31,6 +31,8 @@ class PluginService(
     private val storage: StorageService,
     private val builtins: List<Plugin> = emptyList(),
 ) {
+    /** 插件开关状态的读-改-写锁。 */
+    private val stateLock = SimpleLock()
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; prettyPrint = true }
     // 日志 jsonl 需要单行完整 JSON，不能用 prettyPrint（否则逐行解析失败）
     private val compactJson = Json { ignoreUnknownKeys = true }
@@ -199,14 +201,18 @@ class PluginService(
         }
         // 首次显式变更前把默认开启的内置插件一起落盘：
         // 否则状态文件里只有当前这一个插件，其它默认插件会全部变成关闭。
-        val enabled = if (storage.isFile(stateFile)) {
-            readEnabled().toMutableSet()
-        } else {
-            builtins.filter { it.manifest.defaultEnabled }.map { it.manifest.id }.toMutableSet()
+        // 读-改-写必须串行：并发开关不同插件时，后写者会把先写者的结果覆盖掉。
+        val enabled = stateLock.withLock {
+            val current = if (storage.isFile(stateFile)) {
+                readEnabled().toMutableSet()
+            } else {
+                builtins.filter { it.manifest.defaultEnabled }.map { it.manifest.id }.toMutableSet()
+            }
+            if (value) current += normalized else current -= normalized
+            if (!value) clearSessionEnhancers(normalized)
+            writeEnabledState(current)
+            current
         }
-        if (value) enabled += normalized else enabled -= normalized
-        if (!value) clearSessionEnhancers(normalized)
-        writeEnabledState(enabled)
         // 返回完整插件对象（App 端用它整体替换列表项，缺字段会导致名称/来源丢失）
         return itemFor(normalized, enabled)
             ?: throw NoSuchElementException("Plugin not found: $normalized")

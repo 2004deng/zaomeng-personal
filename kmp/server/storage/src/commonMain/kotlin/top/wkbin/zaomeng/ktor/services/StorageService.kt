@@ -27,6 +27,7 @@ import top.wkbin.zaomeng.ktor.models.*
 import top.wkbin.zaomeng.platform.nowEpochMillis
 import top.wkbin.zaomeng.platform.SimpleLock
 import top.wkbin.zaomeng.platform.toHex
+import top.wkbin.zaomeng.platform.PlatformLog
 
 /**
  * 存储服务
@@ -763,6 +764,8 @@ class StorageService(
             try {
                 getDialogueSession(runId, sessionId)
             } catch (e: Exception) {
+                // 损坏的会话不能静默消失：留一条可诊断日志，便于定位是哪个会话坏了。
+                PlatformLog.w("Storage", "skip unreadable session " + sessionId + ": " + (e.message ?: e::class.simpleName))
                 null
             }
         }
