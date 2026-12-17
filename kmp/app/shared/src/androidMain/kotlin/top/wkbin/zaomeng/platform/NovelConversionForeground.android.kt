@@ -7,8 +7,12 @@ import top.wkbin.zaomeng.backend.NovelConversionForegroundController
 class AndroidNovelConversionForeground(
     private val context: Context,
 ) : NovelConversionForeground {
-    override fun start(runId: String, sessionId: String, title: String): Boolean =
-        NovelConversionForegroundController.start(context, runId, sessionId, title)
+    override fun start(
+        runId: String,
+        sessionId: String,
+        title: String,
+        generateIllustration: Boolean,
+    ): Boolean = NovelConversionForegroundController.start(context, runId, sessionId, title, generateIllustration)
 
     override fun hasNotificationPermission(): Boolean =
         NovelConversionForegroundController.hasNotificationPermission(context)

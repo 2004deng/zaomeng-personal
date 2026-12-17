@@ -80,6 +80,8 @@ interface SessionRepository {
 
     suspend fun updateSessionTitle(runId: String, sessionId: String, title: String): DialogueSessionDto
     suspend fun updateAuthorNote(runId: String, sessionId: String, note: AuthorNoteDto): AuthorNoteDto
+    /** 设置会话级配图策略覆盖；空字符串表示跟随全局。 */
+    suspend fun updateImagePolicy(runId: String, sessionId: String, policy: String): DialogueSessionDto
 
     suspend fun recoverSession(
         runId: String,

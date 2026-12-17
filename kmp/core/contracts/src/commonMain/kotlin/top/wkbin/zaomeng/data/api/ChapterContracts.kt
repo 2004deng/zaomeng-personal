@@ -40,6 +40,7 @@ data class ChapterDto(
     val goal: String = "",
     val participants: List<String> = emptyList(),
     val content: String = "",
+    @SerialName("illustration_version") val illustrationVersion: String = "",
     @SerialName("source_session_id") val sourceSessionId: String = "",
     @SerialName("last_session_id") val lastSessionId: String = "",
     @SerialName("created_at") val createdAt: String = "",
@@ -58,6 +59,8 @@ data class SaveChapterRequest(
 data class ArchiveDialogueChapterRequest(
     @SerialName("session_id") val sessionId: String,
     val title: String = "",
+    /** 归档/转小说时顺便生成一张章节插图。 */
+    @SerialName("generate_illustration") val generateIllustration: Boolean = false,
 )
 
 @Serializable

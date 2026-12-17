@@ -56,6 +56,7 @@ class DialogueService(
     private val operations: DialogueReplyOperationCoordinator? = null,
     private val projections: SessionProjectionService? = null,
     private val historyRetrieval: DialogueHistoryRetrievalService? = null,
+    private val imageAssets: ImageAssetService? = null,
 ) : DialogueDerivedScheduler {
     private val longTermMemory = LongTermMemoryService(storageService)
     private val originalKnowledge = OriginalKnowledgeService(storageService)
@@ -655,6 +656,7 @@ class DialogueService(
             if (existingResult != null) {
                 scheduleDerivedResult(runId, sessionId, existingResult, DerivedOperationKind.POST_TURN)
             }
+            imageAssets?.scheduleTurnImage(runId, sessionId, safeTurnId)
             return DialogueCommitResult(
                 operationId = operation?.receipt?.operationId ?: safeTurnId,
                 turnId = safeTurnId,
@@ -671,6 +673,7 @@ class DialogueService(
         }
         projections?.rebuild(runId, sessionId)
         scheduleDerivedResult(runId, sessionId, committed.result, DerivedOperationKind.POST_TURN)
+        imageAssets?.scheduleTurnImage(runId, sessionId, safeTurnId)
         return DialogueCommitResult(
             operationId = operation?.receipt?.operationId ?: safeTurnId,
             turnId = safeTurnId,

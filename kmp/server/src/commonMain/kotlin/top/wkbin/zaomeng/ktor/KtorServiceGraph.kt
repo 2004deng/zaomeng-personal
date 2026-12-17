@@ -31,6 +31,10 @@ class KtorServiceGraph(platform: ServerPlatform) {
             modelApiKeys.getApiKey(storage.readModelSettings()?.activeProfileId?.ifBlank { "default" } ?: "default")
         },
     )
+    val imageAssets = ImageAssetService(
+        storage = storage,
+        generateImage = { prompt, size -> images.generate(prompt, size) },
+    )
     val agent = AgentService(
         model = AgentRunner(llm)::complete,
         tools = CustomizationTools.build(customization),
@@ -53,17 +57,34 @@ class KtorServiceGraph(platform: ServerPlatform) {
     val replyOperations = DialogueReplyOperationCoordinator(storage)
     val projections = SessionProjectionService(storage, llm, promptLoader)
     val historyRetrieval = DialogueHistoryRetrievalService(storage, llm, promptLoader)
-    val dialogue = DialogueService(storage, llm, promptLoader, worldMemory, pluginRules, replyOperations, projections, historyRetrieval)
+    val dialogue = DialogueService(
+        storage,
+        llm,
+        promptLoader,
+        worldMemory,
+        pluginRules,
+        replyOperations,
+        projections,
+        historyRetrieval,
+        imageAssets = imageAssets,
+    )
     val dialogueStream = DialogueStreamService(storage, llm, promptLoader, dialogue, replyOperations, projections)
     val suggestions = SuggestionsService(storage, llm, promptLoader)
     val dialogueAdvanced = DialogueAdvancedService(storage, llm, promptLoader, dialogue, projections)
-    val sessionManagement = SessionManagementService(storage, dialogue, worldMemory, projections)
+    val sessionManagement = SessionManagementService(storage, dialogue, worldMemory, projections, imageAssets = imageAssets)
     val distillExecutor = DistillExecutor(storage, llm, promptLoader, originalKnowledge)
     val runManagement = RunManagementService(storage, distillExecutor, dialogue)
     val runPackages = RunPackageService(storage)
     val settingsManagement = SettingsManagementService(storage, modelApiKeys)
     val chapter = ChapterService(storage, llm, promptLoader)
-    val chapterManagement = ChapterManagementService(storage, sessionManagement, llm, promptLoader, projections)
+    val chapterManagement = ChapterManagementService(
+        storage,
+        sessionManagement,
+        llm,
+        promptLoader,
+        projections,
+        imageAssets = imageAssets,
+    )
     val cards = CardsService(storage, llm, promptLoader)
     val cardsManagement = CardsManagementService(storage)
     val relations = RelationsService(storage)

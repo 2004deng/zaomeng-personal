@@ -301,6 +301,18 @@ fun ChatScreen(
                                 onDismiss = viewModel::clearError,
                             )
                         }
+                        val sceneSession = state.session
+                        if (!searchOpen && sceneSession != null &&
+                            (sceneSession.sceneImageVersion.isNotBlank() ||
+                                state.generatingSceneImage ||
+                                state.sceneImage != null)
+                        ) {
+                            SceneImageBanner(
+                                bytes = state.sceneImage,
+                                generating = state.generatingSceneImage,
+                                onRegenerate = viewModel::regenerateSceneImage,
+                            )
+                        }
                         if (searchOpen) {
                             ChatSearchResults(
                                 query = state.searchQuery,
@@ -330,6 +342,8 @@ fun ChatScreen(
                                 }.orEmpty(),
                                 streamingReplies = state.streamingReplies,
                                 pendingUserMessage = state.pendingUserMessage,
+                                turnImages = state.turnImages,
+                                onRequestTurnImage = viewModel::requestTurnImage,
                                 displayPreferences = state.chatDisplay,
                                 readingLayout = readingLayout,
                                 actionsEnabled = state.canUseTools,
@@ -384,6 +398,8 @@ fun ChatScreen(
                 onLoadScenes = viewModel::loadSceneCards,
                 onRecommendScene = viewModel::recommendNextScene,
                 onSwitchScene = viewModel::switchScene,
+                onSetImagePolicy = viewModel::setImagePolicy,
+                onRegenerateSceneImage = viewModel::regenerateSceneImage,
                 onSaveMemory = viewModel::saveMemory,
                 onDeleteMemory = viewModel::deleteMemory,
                 onUpdateAutomaticMemoryStatus = viewModel::updateAutomaticMemoryStatus,

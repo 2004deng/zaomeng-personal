@@ -89,7 +89,7 @@ class SessionProjectionService(
         }
         val recap = projection?.let { storyRecap(it, recentSnapshot(snapshot)) }
         val sessionJson = buildJsonObject {
-            leanSession(snapshot.manifest).forEach { (key, value) -> put(key, value) }
+            leanSession(storage.withCharacterAvatars(snapshot.manifest, runId)).forEach { (key, value) -> put(key, value) }
             recap?.let { put("story_recap", json.encodeToJsonElement(StoryRecapDto.serializer(), it)) }
             projection?.let { put("session_memory_summary", it.sessionSummary.withCurrentState(snapshot.manifest)) }
         }

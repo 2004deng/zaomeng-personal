@@ -73,6 +73,20 @@ CI 每次 push 自动出包：`versionCode = 171 + 运行号`，`versionName = 2
 
 章节默认**不自动**出图，但归档对话成章节时给一个「顺便生成插图」的勾选。
 
+## 本轮已完成（2026-12-18）
+
+- 服务端新增 `ImageAssetService` 与 `/api/web/runs/{run_id}/images/generate`、`GET /images/{kind}/{id}`、
+  `GET/PUT /api/web/images/policy`、会话级 `PUT .../image-policy`；图像写入
+  `runs/<run>/images/<kind>-<id>.png`，只在章节/session manifest 记录 mtime-size 版本。
+- 章节：`ChapterDto.illustration_version`、章节卡片顶部插图与「配图」按钮、归档/转小说请求带
+  `generate_illustration`，章节页归档对话框增加「顺便生成插图」勾选。
+- 对话：全局 `settings/image-policy.txt`（off / session / turn，默认 off），会话 manifest 可覆盖；
+  `session` 在新会话创建时生成场景图并显示为聊天页顶部横幅（右侧「换场景图」）；
+  `turn` 在每轮提交后异步生图，客户端轮询 `turn_image_versions` 到位后插入该轮记录，失败静默跳过。
+- 设置页新增「配图设置」；聊天工具面板新增会话级策略覆盖与手动生成场景图。
+- 生图请求补上 `watermark:false`。
+- 回归测试：`ImageAssetServiceTest`；`:ciJvmTest` 与 `:app:androidApp:assembleDebug` 已通过。
+
 ## 已知缺口（按性价比排序）
 
 1. 立绘尺寸写死 `1024x1024`，没传 `watermark:false`——用户验证出图后先修这两点。

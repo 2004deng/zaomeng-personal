@@ -645,6 +645,8 @@ class StorageService(
 
     private companion object {
         const val ARCHIVED_USER_COUNT = "transcript_archived_user_count"
+        const val IMAGE_POLICY_OFF = "off"
+        val IMAGE_POLICY_VALUES = setOf(IMAGE_POLICY_OFF, "session", "turn")
         /** 同进程所有 StorageService 实例共享路径锁；不承诺跨进程互斥。 */
         private val WRITE_LOCKS = Array(64) { SimpleLock() }
         private val PARSED_FILE_MUTATION_LOCKS = Array(64) { SimpleLock() }
@@ -702,6 +704,25 @@ class StorageService(
      */
     fun getModelSettingsPath(): Path {
         return storageRoot / "model_settings.json"
+    }
+
+    /** 全局配图策略文件：off / session / turn。 */
+    fun getImagePolicyPath(): Path {
+        return storageRoot / "settings/image-policy.txt"
+    }
+
+    fun readImagePolicy(): String {
+        val raw = runCatching { readTextOrNull(getImagePolicyPath())?.trim()?.lowercase().orEmpty() }
+            .getOrDefault("")
+        return raw.takeIf { it in IMAGE_POLICY_VALUES } ?: IMAGE_POLICY_OFF
+    }
+
+    fun writeImagePolicy(policy: String) {
+        val normalized = policy.trim().lowercase()
+        require(normalized in IMAGE_POLICY_VALUES) { "配图策略只能是 off、session 或 turn。" }
+        val file = getImagePolicyPath()
+        store.mkdirs(requireNotNull(file.parent))
+        writeTextAtomically(file, normalized)
     }
 
     /**
@@ -815,13 +836,37 @@ class StorageService(
         return store.fileVersion(avatarFile(runId, character)).orEmpty()
     }
 
+    // ------------------------------------------------------------------
+    // 统一图像资产（章节插图 / 会话场景图 / 每轮配图）
+    // ------------------------------------------------------------------
+
+    fun getRunImagesDirectory(runId: String): Path {
+        return getRunDirectory(runId) / "images"
+    }
+
+    /** 图像文件：runs/<run>/images/<kind>-<id>.png。 */
+    fun imageFile(runId: String, kind: String, id: String): Path {
+        val safeKind = PathSafety.validateStorageId(kind, "image_kind")
+        val safeId = PathSafety.validateStorageId(id, "image_target_id")
+        return getRunImagesDirectory(runId) / "$safeKind-$safeId.png"
+    }
+
+    /** 图像版本号：mtime-大小；文件不存在返回空串。 */
+    fun imageVersion(runId: String, kind: String, id: String): String {
+        return runCatching { store.fileVersion(imageFile(runId, kind, id)).orEmpty() }.getOrDefault("")
+    }
+
     /** 会话响应注入 character_avatars：{参与者名: 头像版本}。 */
     fun withCharacterAvatars(manifest: JsonObject, runId: String): JsonObject {
         val participants = (manifest["participants"] as? JsonArray)
             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
             .orEmpty()
+        val override = (manifest["image_policy"] as? JsonPrimitive)?.contentOrNull
+            ?.trim()?.lowercase().orEmpty()
+        val effectiveImagePolicy = override.takeIf { it in IMAGE_POLICY_VALUES } ?: readImagePolicy()
         return buildJsonObject {
             manifest.forEach { (key, value) -> put(key, value) }
+            put("effective_image_policy", JsonPrimitive(effectiveImagePolicy))
             if (participants.isNotEmpty()) {
                 put("character_avatars", buildJsonObject {
                     participants.forEach { name -> put(name, JsonPrimitive(avatarVersion(runId, name))) }

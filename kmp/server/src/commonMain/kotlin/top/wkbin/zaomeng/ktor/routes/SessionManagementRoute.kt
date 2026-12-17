@@ -20,6 +20,7 @@ import top.wkbin.zaomeng.data.api.CreateDialogueSessionRequest
 import top.wkbin.zaomeng.data.api.ImportSillyTavernChatRequest
 import top.wkbin.zaomeng.data.api.SessionsPageResponse
 import top.wkbin.zaomeng.data.api.UpdateDialogueSessionTitleRequest
+import top.wkbin.zaomeng.data.api.UpdateSessionImagePolicyRequest
 import top.wkbin.zaomeng.data.api.AuthorNoteDto
 import top.wkbin.zaomeng.data.api.UpdateCardGreetingRequest
 
@@ -293,6 +294,22 @@ fun Route.sessionManagementRoutes(sessionService: SessionManagementService) {
             call.respondError(HttpStatusCode.BadRequest, (e.message ?: "Invalid request"))
         } catch (e: Exception) {
             call.respondError(HttpStatusCode.InternalServerError, "Failed to update title")
+        }
+    }
+
+    put("/api/web/runs/{run_id}/dialogue/sessions/{session_id}/image-policy") {
+        val runId = call.parameters["run_id"] ?: return@put call.respondError(HttpStatusCode.BadRequest, "Missing run_id")
+        val sessionId = call.parameters["session_id"] ?: return@put call.respondError(HttpStatusCode.BadRequest, "Missing session_id")
+        try {
+            val request = call.receive<UpdateSessionImagePolicyRequest>()
+            val result = sessionService.updateDialogueImagePolicy(runId, sessionId, request.policy)
+            call.respond(HttpStatusCode.OK, result)
+        } catch (e: NoSuchElementException) {
+            call.respondError(HttpStatusCode.NotFound, e.message ?: "Session not found")
+        } catch (e: IllegalArgumentException) {
+            call.respondError(HttpStatusCode.BadRequest, e.message ?: "Invalid request")
+        } catch (e: Exception) {
+            call.respondError(HttpStatusCode.InternalServerError, "Failed to update image policy")
         }
     }
 

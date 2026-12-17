@@ -40,6 +40,7 @@ class SessionManagementService(
     private val dialogueService: DialogueService,
     private val worldMemory: WorldMemoryService? = null,
     private val projections: SessionProjectionService? = null,
+    private val imageAssets: ImageAssetService? = null,
 ) {
     internal val sillyTavernChats = SillyTavernChatTransfer(storageService)
 
@@ -177,9 +178,10 @@ class SessionManagementService(
         )
         val sessionId = session["session_id"]?.jsonPrimitive?.content ?: return session
         dialogueService.resetDerivedSession(runId, sessionId)
+        var opened: JsonObject = session
         try {
             if (greetingCharacter != null && greeting.isNotBlank()) {
-                return withContext(platformIoDispatcher) {
+                withContext(platformIoDispatcher) {
                     val now = nowIsoString()
                     val turnId = generateId()
                     storageService.mutateSessionHistory(runId, sessionId) { current ->
@@ -205,51 +207,59 @@ class SessionManagementService(
                         SessionHistoryMutation(updated, Unit)
                     }
                     projections?.rebuild(runId, sessionId)
-                    getDialogueSession(runId, sessionId)
                 }
-            }
-            val openingMessage = buildString {
-                if (entryContext.isNotBlank()) {
-                    append(entryContext)
-                    append("\n\n")
-                }
-                append(buildOpeningMessage(
-                mode = mode,
-                participants = participants,
-                controlledCharacter = normalizedControlledCharacter,
-                sceneProfile = sceneProfile,
-                selfProfile = selfProfile,
-                ))
-            }
-            dialogueService.replyDialogueTurn(
-                runId = runId,
-                sessionId = sessionId,
-                message = openingMessage,
-                messageKind = "plot",
-                suppressTranscriptMessage = true,
-            )
-            val session = getDialogueSession(runId, sessionId)
-            if (session["title"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()) {
-                val generated = autoSessionTitle(
-                    session = session,
+                opened = withContext(platformIoDispatcher) { getDialogueSession(runId, sessionId) }
+            } else {
+                val openingMessage = buildString {
+                    if (entryContext.isNotBlank()) {
+                        append(entryContext)
+                        append("\n\n")
+                    }
+                    append(buildOpeningMessage(
                     mode = mode,
                     participants = participants,
                     controlledCharacter = normalizedControlledCharacter,
                     sceneProfile = sceneProfile,
                     selfProfile = selfProfile,
-                )
-                if (generated.isNotBlank()) {
-                    updateDialogueSessionTitle(runId, sessionId, generated)
-                    return getDialogueSession(runId, sessionId)
+                    ))
                 }
+                dialogueService.replyDialogueTurn(
+                    runId = runId,
+                    sessionId = sessionId,
+                    message = openingMessage,
+                    messageKind = "plot",
+                    suppressTranscriptMessage = true,
+                )
+                var current = getDialogueSession(runId, sessionId)
+                if (current["title"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()) {
+                    val generated = autoSessionTitle(
+                        session = current,
+                        mode = mode,
+                        participants = participants,
+                        controlledCharacter = normalizedControlledCharacter,
+                        sceneProfile = sceneProfile,
+                        selfProfile = selfProfile,
+                    )
+                    if (generated.isNotBlank()) {
+                        updateDialogueSessionTitle(runId, sessionId, generated)
+                        current = getDialogueSession(runId, sessionId)
+                    }
+                }
+                opened = current
             }
-            return session
         } catch (e: Exception) {
             // 开场失败：删除会话（对齐 Python create_dialogue_session_payload 的删除行为）
             runCatching {
                 deleteDialogueSession(runId, sessionId)
             }
             throw e
+        }
+        val openedSession = opened
+        val sceneImage = imageAssets?.generateSessionSceneIfEnabled(runId, sessionId)
+        return if (sceneImage == null) {
+            openedSession
+        } else {
+            withContext(platformIoDispatcher) { getDialogueSession(runId, sessionId) }
         }
     }
 
@@ -404,6 +414,26 @@ class SessionManagementService(
         }
 
         return storageService.withCharacterAvatars(updated, runId)
+    }
+
+    /** 更新会话级配图策略覆盖；空字符串表示恢复跟随全局。 */
+    fun updateDialogueImagePolicy(
+        runId: String,
+        sessionId: String,
+        policy: String,
+    ): JsonObject {
+        val normalized = policy.trim().lowercase()
+        require(normalized.isEmpty() || normalized in ImageAssetService.POLICY_VALUES) {
+            "配图策略只能是 off、session、turn，或留空跟随全局。"
+        }
+        val updated = storageService.updateSessionManifest(runId, sessionId) { current ->
+            buildJsonObject {
+                current.forEach { (key, value) -> put(key, value) }
+                put("image_policy", normalized)
+                put("updated_at", nowIsoString())
+            }
+        }
+        return leanSession(storageService.withCharacterAvatars(updated, runId))
     }
 
     /**

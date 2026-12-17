@@ -100,14 +100,18 @@ fun Route.chapterManagementRoutes(service: ChapterManagementService) {
     post("/api/web/runs/{run_id}/chapters/archive-session") {
         val runId = call.parameters["run_id"].orEmpty()
         val request = call.receive<ArchiveDialogueChapterRequest>()
-        runRoute(call) { service.archive(runId, request.sessionId, request.title) }
+        runRoute(call) {
+            service.archive(runId, request.sessionId, request.title, request.generateIllustration)
+        }
     }
 
     // POST /api/web/runs/{run_id}/chapters/convert-session
     post("/api/web/runs/{run_id}/chapters/convert-session") {
         val runId = call.parameters["run_id"].orEmpty()
         val request = call.receive<ArchiveDialogueChapterRequest>()
-        runRoute(call) { service.convert(runId, request.sessionId, request.title) }
+        runRoute(call) {
+            service.convert(runId, request.sessionId, request.title, request.generateIllustration)
+        }
     }
 
     // DELETE /api/web/runs/{run_id}/chapters/{chapter_id}

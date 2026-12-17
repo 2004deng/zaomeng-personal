@@ -14,6 +14,8 @@ import top.wkbin.zaomeng.data.DiagnosticsRepository
 import top.wkbin.zaomeng.data.DiagnosticsRepositoryImpl
 import top.wkbin.zaomeng.data.DialogueRepository
 import top.wkbin.zaomeng.data.DialogueRepositoryImpl
+import top.wkbin.zaomeng.data.ImageRepository
+import top.wkbin.zaomeng.data.ImageRepositoryImpl
 import top.wkbin.zaomeng.data.ModelSettingsRepository
 import top.wkbin.zaomeng.data.ModelSettingsRepositoryImpl
 import top.wkbin.zaomeng.data.OriginalKnowledgeRepository
@@ -36,6 +38,7 @@ import top.wkbin.zaomeng.data.api.KtorChapterClient
 import top.wkbin.zaomeng.data.api.KtorDiagnosticsClient
 import top.wkbin.zaomeng.data.api.KtorDialogueClient
 import top.wkbin.zaomeng.data.api.KtorHttpClientProvider
+import top.wkbin.zaomeng.data.api.KtorImageClient
 import top.wkbin.zaomeng.data.api.KtorModelSettingsClient
 import top.wkbin.zaomeng.data.api.KtorOriginalKnowledgeClient
 import top.wkbin.zaomeng.data.api.KtorPersonaClient
@@ -74,6 +77,7 @@ internal fun sharedDataModule(platform: AppPlatform) = module {
     single { KtorDiagnosticsClient(get(), get()) }
     single { KtorCardsClient(get(), get()) }
     single { KtorPersonaClient(get(), get()) }
+    single { KtorImageClient(get(), get()) }
     single { KtorDialogueClient(get(), get()) }
     single { KtorWorldMemoryClient(get(), get()) }
     single { KtorRelationsClient(get(), get()) }
@@ -100,6 +104,7 @@ internal fun sharedDataModule(platform: AppPlatform) = module {
     single<OriginalKnowledgeRepository> { OriginalKnowledgeRepositoryImpl(get()) }
     single<ChapterRepository> { ChapterRepositoryImpl(get()) }
     single<CardRepository> { CardRepositoryImpl(get()) }
+    single<ImageRepository> { ImageRepositoryImpl(get()) }
 
     single<ChatSessionGateway> { ChatSessionGatewayImpl(get(), get(), get()) }
     single<DistillPlanningGateway> { get<RunRepositoryImpl>() }

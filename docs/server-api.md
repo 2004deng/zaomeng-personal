@@ -326,6 +326,7 @@ SillyTavern 角色卡支持传统 JSON、V2/V3 JSON 和带 `chara`/`ccv3` 元数
 | DELETE | `/api/web/runs/{run_id}/dialogue/sessions/{session_id}` | 无 | `200 {"status":"deleted"}` |
 | PATCH | `/api/web/runs/{run_id}/dialogue/sessions/{session_id}/title` | `{"title":"新标题"}` | `200` 更新后的会话对象 |
 | PUT | `/api/web/runs/{run_id}/dialogue/sessions/{session_id}/author-note` | `{"text":"保持简洁。","enabled":true,"depth":4,"role":"system","interval":1,"position":"in_chat"}` | `200` 已保存的注释；内容超过 4000 字符、深度超出 0 至 10000 或间隔小于 1 返回 `400`，会话不存在返回 `404` |
+| PUT | `/api/web/runs/{run_id}/dialogue/sessions/{session_id}/image-policy` | `{"policy":""}` | `200` 轻量会话对象；`policy` 为空表示跟随全局，或为 `off`、`session`、`turn`，非法值返回 `400` |
 | POST | `/api/web/runs/{run_id}/dialogue/sessions/{session_id}/prepare` | `PrepareDialogueTurnRequest` | `200` 写入待处理用户消息后的会话对象 |
 
 单个或批量删除会话时，Ktor 会先停止并等待该会话的记忆派生和摘要任务，再移除会话。删除后，迟到的对话回执和轮次写入不会重新创建会话目录。
@@ -389,6 +390,8 @@ SillyTavern 聊天迁移使用 UTF-8 JSONL，导入上限 8 MB、20,000 条文�
 `operation_id` 用于幂等和本轮 transcript 关联，建议由客户端每次操作生成稳定且非空的唯一值。
 
 会话对象及轻量响应包含 `revision`（整数），表示已提交剧情历史版本。新回合、修正分支、转场等历史变更使其递增；标题、记忆和后台派生状态更新不会推进该版本。旧存档缺省为 `0`。消息分页使用它固定读取快照。
+
+会话对象还包含配图字段：`image_policy`（会话级覆盖，空串表示跟随全局）、`effective_image_policy`（当前生效的 `off` / `session` / `turn`）、`scene_image_version`（会话场景图版本）和 `turn_image_versions`（`turn_id -> 版本` 的每轮配图版本表）。版本值为文件 mtime 与大小组成的字符串，客户端在图像 URL 中携带版本防缓存。配图策略与生成接口见 [§9](#9-模型设置)。
 
 ### 4.2 消息分页
 
@@ -703,13 +706,13 @@ Android 客户端在请求前按会话保存已尝试发送的输入、原请求
 }
 ```
 
-章节主要字段为 `chapter_id`、`order`、`title`、`goal`、`participants`、`content`、`source_session_id`、`last_session_id`、`created_at`、`updated_at`。
+章节主要字段为 `chapter_id`、`order`、`title`、`goal`、`participants`、`content`、`illustration_version`、`source_session_id`、`last_session_id`、`created_at`、`updated_at`。`illustration_version` 为空表示还没有插图。
 
 ### 6.2 从会话归档、续写与同步
 
 | 方法 | 路径 | 请求 | 成功响应 |
 |---|---|---|---|
-| POST | `/api/web/runs/{run_id}/chapters/archive-session` | `{"session_id":"...","title":""}` | `200` 归档章节 |
+| POST | `/api/web/runs/{run_id}/chapters/archive-session` | `{"session_id":"...","title":"","generate_illustration":false}` | `200` 归档章节 |
 | POST | `/api/web/runs/{run_id}/chapters/convert-session` | 同上 | `200` 模型整理后的章节 |
 | POST | `/api/web/runs/{run_id}/chapters/{chapter_id}/continue` | 无 | `200` 新会话/续写上下文 |
 | POST | `/api/web/runs/{run_id}/chapters/{chapter_id}/sync-session` | 无 | `200` 同步后的章节 |
@@ -720,6 +723,8 @@ Android 客户端在请求前按会话保存已尝试发送的输入、原请求
 ```json
 {"instruction":"加强环境描写，保持情节不变","context_summary":"上一章停在雨夜。"}
 ```
+
+章节默认不自动配图；`generate_illustration=true` 时在归档/转小说成功后再生成一张章节插图，生图失败不会撤销已生成的章节。章节页也可通过统一图像资产接口手动配图。
 
 ### 6.3 搜索、问书与导出
 
@@ -915,6 +920,25 @@ GET 可传 `session_id` 应用当前分支的事实纠错与来源可见性，�
 生图请求使用独立的超时（180 秒）与连接超时（30 秒），不受模型档案的对话超时限制：出图通常要 10–60 秒，按对话默认超时会被直接打断。超时统一报「生成图片超时（已等待 180 秒）」，而不是把底层 socket 异常原样抛给用户。
 
 生图与模型拉取的失败响应把上游原因压成一句可读文案放在 `error` 字段：优先取上游 JSON 的 `error.message`、`error`、`message` 或 `detail`，取不到时把原始响应压成单行并截到 400 字符，格式为 `生图失败：HTTP 400 · <原因>`。不要用 StatusPages 的通用 500，否则界面只剩一句 Internal server error。
+
+统一图像资产接口：
+
+| 方法 | 路径 | 请求 | 成功响应 |
+|---|---|---|---|
+| POST | `/api/web/runs/{run_id}/images/generate` | `{"target":{"kind":"chapter","id":"chapter-1"},"prompt":"","size":""}` | `200 {"kind":"chapter","id":"chapter-1","version":"mtime-size"}` |
+| GET | `/api/web/runs/{run_id}/images/{kind}/{id}` | 可选 `v=<version>`（仅防缓存） | `200 image/png`；不存在为 `404` |
+| GET | `/api/web/images/policy` | 无 | `200 {"policy":"off"}` |
+| PUT | `/api/web/images/policy` | `{"policy":"off"}` | `200 {"policy":"off"}`；非法值为 `400` |
+
+`target.kind` 支持 `chapter`（章节插图）、`session`（会话场景图）、`turn`（每轮配图），`id` 分别为章节 ID、会话 ID、回合 ID。图片保存到应用私有目录 `runs/<run>/images/<kind>-<id>.png`；章节 manifest 只记录 `illustration_version`，会话 manifest 只记录 `scene_image_version` 与 `turn_image_versions` 版本，不保存图片字节或提示词。`prompt` 留空时由服务端按目标内容自动拼画面描述，`size` 留空使用 `1024x1024`。缺少目标、目标不存在、上游失败分别映射为 `400`、`404`、`502`，文案沿用生图错误格式。
+
+全局配图策略保存在 `settings/image-policy.txt`，取值为 `off`、`session`、`turn`，默认 `off`：
+
+- `off`：不自动生成。
+- `session`：创建新会话时生成一张场景图，显示在聊天页顶部横幅，右侧可「换场景图」。
+- `turn`：每轮回复先正常显示，配图在提交后异步生成并写回 `turn_image_versions`，客户端轮询到版本后插入该轮对话；生图失败静默跳过。
+
+会话 manifest 的 `image_policy` 可覆盖全局策略；章节归档勾选「顺便生成插图」不改变全局策略。`turn` 模式每轮异步生成，失败不改变对话结果；场景图生图失败也不阻断会话创建。
 
 模型发现向 OpenAI 兼容接口发送 `GET {base_url}/models`，读取 `data[].id` 并返回去重、排序后的模型 ID。接口地址留空时使用 `https://api.openai.com/v1`。密钥留空时，仅在指定档案的模型列表地址与请求地址一致时复用该档案的密钥。没有可用密钥时，向上游发送不带 `Authorization` 的请求，以支持公开的模型列表。上游返回 `401` 时，此接口返回 `502` 并提示填写或核对 API Key。请求不会保存模型设置。
 

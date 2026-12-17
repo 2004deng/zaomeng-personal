@@ -228,6 +228,24 @@ internal class ChatToolsDelegate(
         }
     }
 
+    fun setImagePolicy(policy: String) {
+        runTool("image_policy") {
+            val updated = sessions.updateImagePolicy(runId, sessionId, policy)
+            updateState { current ->
+                val session = current.session
+                current.copy(
+                    session = session?.copy(
+                        imagePolicy = updated.imagePolicy,
+                        effectiveImagePolicy = updated.effectiveImagePolicy,
+                        sceneImageVersion = updated.sceneImageVersion.ifBlank { session.sceneImageVersion },
+                        turnImageVersions = updated.turnImageVersions.ifEmpty { session.turnImageVersions },
+                    ) ?: current.session,
+                    notice = "配图策略已更新。",
+                )
+            }
+        }
+    }
+
     fun updateBranchMeta(label: String, isMainline: Boolean) {
         runTool("branch_meta") {
             acceptSession(

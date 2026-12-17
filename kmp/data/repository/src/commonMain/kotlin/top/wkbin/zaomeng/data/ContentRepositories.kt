@@ -44,16 +44,24 @@ class ChapterRepositoryImpl(
         runId: String,
         sessionId: String,
         title: String,
+        generateIllustration: Boolean,
     ): ChapterDto = repositoryRequest {
-        ktorChapters.archiveSession(runId, ArchiveDialogueChapterRequest(sessionId, title))
+        ktorChapters.archiveSession(
+            runId,
+            ArchiveDialogueChapterRequest(sessionId, title, generateIllustration),
+        )
     }
 
     override suspend fun convertSessionAsNovel(
         runId: String,
         sessionId: String,
         title: String,
+        generateIllustration: Boolean,
     ): ChapterDto = repositoryRequest {
-        ktorChapters.convertSessionAsNovel(runId, ArchiveDialogueChapterRequest(sessionId, title))
+        ktorChapters.convertSessionAsNovel(
+            runId,
+            ArchiveDialogueChapterRequest(sessionId, title, generateIllustration),
+        )
     }
 
     override suspend fun deleteChapter(runId: String, chapterId: String): JsonObject = repositoryRequest {

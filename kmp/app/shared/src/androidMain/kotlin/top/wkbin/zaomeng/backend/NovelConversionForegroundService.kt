@@ -47,12 +47,13 @@ class NovelConversionForegroundService : Service(), KoinComponent {
         val runId = intent?.getStringExtra(EXTRA_RUN_ID).orEmpty().trim()
         val sessionId = intent?.getStringExtra(EXTRA_SESSION_ID).orEmpty().trim()
         val title = intent?.getStringExtra(EXTRA_TITLE).orEmpty().trim()
+        val generateIllustration = intent?.getBooleanExtra(EXTRA_GENERATE_ILLUSTRATION, false) == true
         if (runId.isBlank() || sessionId.isBlank()) {
             stopSelf()
             return START_NOT_STICKY
         }
         val shouldStartProcessor = synchronized(queueLock) {
-            pendingConversions.addLast(ConversionRequest(runId, sessionId, title))
+            pendingConversions.addLast(ConversionRequest(runId, sessionId, title, generateIllustration))
             latestStartId = maxOf(latestStartId, startId)
             processorJob?.isActive != true
         }
@@ -111,7 +112,12 @@ class NovelConversionForegroundService : Service(), KoinComponent {
                 else -> backend.start()
             }
             updateNotification(buildProgressNotification())
-            repository.convertSessionAsNovel(request.runId, request.sessionId, request.title)
+            repository.convertSessionAsNovel(
+                request.runId,
+                request.sessionId,
+                request.title,
+                request.generateIllustration,
+            )
             publishResultNotification(
                 request = request,
                 title = getString(R.string.novel_conversion_notification_complete_title),
@@ -251,6 +257,7 @@ class NovelConversionForegroundService : Service(), KoinComponent {
         private const val EXTRA_RUN_ID = "run_id"
         private const val EXTRA_SESSION_ID = "session_id"
         private const val EXTRA_TITLE = "title"
+        private const val EXTRA_GENERATE_ILLUSTRATION = "generate_illustration"
         private const val NOTIFICATION_CHANNEL_ID = "novel_conversion_progress"
         private const val RESULT_CHANNEL_ID = "novel_conversion_result"
         private const val NOTIFICATION_ID = 4201
@@ -261,6 +268,7 @@ class NovelConversionForegroundService : Service(), KoinComponent {
         val runId: String,
         val sessionId: String,
         val title: String,
+        val generateIllustration: Boolean,
     ) {
         val notificationTag: String
             get() = "novel-conversion-$runId-$sessionId"
@@ -272,13 +280,20 @@ class NovelConversionForegroundService : Service(), KoinComponent {
 object NovelConversionForegroundController {
     const val NOTIFICATION_PERMISSION = "android.permission.POST_NOTIFICATIONS"
 
-    fun start(context: Context, runId: String, sessionId: String, title: String = ""): Boolean {
+    fun start(
+        context: Context,
+        runId: String,
+        sessionId: String,
+        title: String = "",
+        generateIllustration: Boolean = false,
+    ): Boolean {
         val appContext = context.applicationContext
         val intent = Intent(appContext, NovelConversionForegroundService::class.java)
             .setAction(NovelConversionForegroundService.ACTION_START)
             .putExtra("run_id", runId)
             .putExtra("session_id", sessionId)
             .putExtra("title", title)
+            .putExtra("generate_illustration", generateIllustration)
         return try {
             ContextCompat.startForegroundService(appContext, intent)
             true

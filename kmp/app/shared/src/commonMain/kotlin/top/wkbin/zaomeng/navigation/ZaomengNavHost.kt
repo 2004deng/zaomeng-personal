@@ -40,6 +40,7 @@ import top.wkbin.zaomeng.feature.sessions.SessionsScreen
 import top.wkbin.zaomeng.feature.sessions.SessionsViewModel
 import top.wkbin.zaomeng.feature.settings.AppearanceSettingsScreen
 import top.wkbin.zaomeng.feature.settings.ChatDisplaySettingsScreen
+import top.wkbin.zaomeng.feature.settings.ImageSettingsScreen
 import top.wkbin.zaomeng.feature.settings.AppSupportSettingsScreen
 import top.wkbin.zaomeng.feature.settings.ModelProfileEditorScreen
 import top.wkbin.zaomeng.feature.settings.ModelProfileEditorViewModel
@@ -210,6 +211,7 @@ fun ZaomengNavHost(
                     showBackButton = true,
                     onBack = popBack,
                     onOpenModelSettings = { backStack.add(ModelConfigurationDestination) },
+                    onOpenImageSettings = { backStack.add(ImageSettingsDestination) },
                     onOpenChatDisplay = { backStack.add(ChatDisplaySettingsDestination) },
                     onOpenPlugins = { backStack.add(PluginsDestination) },
                     onOpenAppearance = { backStack.add(AppearanceSettingsDestination) },
@@ -220,6 +222,9 @@ fun ZaomengNavHost(
             }
             entry(ChatDisplaySettingsDestination) {
                 ChatDisplaySettingsScreen(filesDir = platform.filesDir, onBack = popBack)
+            }
+            entry(ImageSettingsDestination) {
+                ImageSettingsScreen(onBack = popBack)
             }
             entry(AppearanceSettingsDestination) {
                 AppearanceSettingsScreen(

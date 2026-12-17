@@ -139,6 +139,13 @@ data class ChatUiState(
     /** 本卷会话列表（桌面端主从布局左侧面板用）。 */
     val runSessions: List<DialogueSessionDto> = emptyList(),
     val avatarBytes: Map<String, ByteArray> = emptyMap(),
+    /** 当前会话场景图（聊天页顶部横幅）。 */
+    val sceneImage: ByteArray? = null,
+    val sceneImageVersion: String = "",
+    val generatingSceneImage: Boolean = false,
+    /** 每轮配图字节：key = "$turnId|$version"。 */
+    val turnImages: Map<String, ByteArray> = emptyMap(),
+    val loadingTurnImages: Set<String> = emptySet(),
     val sceneCards: List<ReusableCardDto> = emptyList(),
     val pluginActions: List<ChatPluginAction> = emptyList(),
     val generationEnhancers: List<ChatGenerationEnhancer> = emptyList(),

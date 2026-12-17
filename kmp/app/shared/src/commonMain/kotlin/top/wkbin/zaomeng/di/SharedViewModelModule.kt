@@ -31,12 +31,13 @@ internal fun sharedViewModelModule(platform: AppPlatform) = module {
         ChaptersViewModel(
             chapters = get(),
             sessions = get(),
+            images = get(),
             runId = parameters.get(),
             cacheDir = platform.cacheDir,
             novelConversionForeground = platform.novelConversionForeground,
         )
     }
-    viewModel { ChatViewModel(get(), get(), get(), get(), get(), get()) }
+    viewModel { ChatViewModel(get(), get(), get(), get(), get(), get(), get()) }
     viewModel { SettingsViewModel(get(), get(), get()) }
     viewModel { AgentViewModel(get()) }
     viewModel { ModelProfilesViewModel(get()) }

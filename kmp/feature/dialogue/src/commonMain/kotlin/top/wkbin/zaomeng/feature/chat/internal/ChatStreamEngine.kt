@@ -28,6 +28,9 @@ internal class ChatStreamEngine(
 ) {
     private var sendJob: Job? = null
 
+    /** 一轮成功提交后触发（用于按策略异步拉取每轮配图）。 */
+    var onTurnCommitted: ((runId: String, sessionId: String, turnId: String) -> Unit)? = null
+
     fun cancel() {
         sendJob?.cancel()
         sendJob = null
@@ -321,6 +324,9 @@ internal class ChatStreamEngine(
                             }
                             completedEventReceived = true
                             refreshMemoryQuality(snapshot)
+                            if (event.turnId.isNotBlank()) {
+                                onTurnCommitted?.invoke(snapshot.runId, snapshot.sessionId, event.turnId)
+                            }
                             onComplete?.invoke()
                         }
                         is DialogueStreamEvent.Failure -> throw StreamReplyException(

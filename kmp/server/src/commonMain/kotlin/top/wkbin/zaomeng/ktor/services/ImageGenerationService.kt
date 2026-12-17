@@ -176,7 +176,7 @@ class ImageGenerationService(
                 append("{\"model\":\"").append(escape(model))
                 append("\",\"prompt\":\"").append(escape(trimmed))
                 append("\",\"n\":1,\"size\":\"").append(escape(size))
-                append("\",\"response_format\":\"b64_json\"}")
+                append("\",\"response_format\":\"b64_json\",\"watermark\":false}")
             })
         }
         if (!response.status.isSuccess()) {

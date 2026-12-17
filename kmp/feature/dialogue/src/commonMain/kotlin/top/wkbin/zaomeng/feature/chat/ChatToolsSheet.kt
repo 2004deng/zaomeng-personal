@@ -3,6 +3,7 @@ package top.wkbin.zaomeng.feature.chat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -60,6 +61,8 @@ fun ChatToolsSheet(
     onLoadScenes: () -> Unit,
     onRecommendScene: () -> Unit,
     onSwitchScene: (String, String, Boolean) -> Unit,
+    onSetImagePolicy: (String) -> Unit,
+    onRegenerateSceneImage: () -> Unit,
     onSaveMemory: (DialogueMemoryDto) -> Unit,
     onDeleteMemory: (String) -> Unit,
     onUpdateAutomaticMemoryStatus: (String, String) -> Unit,
@@ -370,6 +373,48 @@ fun ChatToolsSheet(
             }
 
             item {
+                ToolSection("配图") {
+                    Text(
+                        "当前生效：${imagePolicyLabel(session?.effectiveImagePolicy.orEmpty())}",
+                        style = COUITheme.textStyles.bodyXS,
+                        color = COUITheme.colorScheme.labelSecondary,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        imagePolicyOptions.forEach { (value, label) ->
+                            val selected = if (value.isEmpty()) {
+                                session?.imagePolicy.isNullOrBlank()
+                            } else {
+                                session?.imagePolicy == value
+                            }
+                            TextButton(
+                                text = if (selected) "✓ $label" else label,
+                                onClick = { onSetImagePolicy(value) },
+                                enabled = toolsEnabled,
+                                minWidth = 0.dp,
+                                textStyle = COUITheme.textStyles.bodyM,
+                            )
+                        }
+                    }
+                    Text(
+                        "“跟随全局”使用设置里的配图策略；会话级选择只影响当前会话。",
+                        style = COUITheme.textStyles.bodyXS,
+                        color = COUITheme.colorScheme.labelSecondary,
+                    )
+                    if (session?.sceneImageVersion.isNullOrBlank()) {
+                        TextButton(
+                            text = if (state.generatingSceneImage) "场景图生成中…" else "生成场景图",
+                            onClick = onRegenerateSceneImage,
+                            enabled = toolsEnabled && !state.generatingSceneImage,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+
+            item {
                 ToolSection("事实纠错") {
                     Text("长按一条消息可纠正剧情事实，保存后优先用于后续生成。", style = COUITheme.textStyles.bodyXS)
                     TextButton(text = "查看纠错记录与撤销", onClick = onOpenFactCorrections, enabled = toolsEnabled)
@@ -511,6 +556,19 @@ internal fun ToolSection(
             content()
         }
     }
+}
+
+private val imagePolicyOptions = listOf(
+    "" to "跟随全局",
+    "off" to "关闭",
+    "session" to "会话一张",
+    "turn" to "每轮一张",
+)
+
+private fun imagePolicyLabel(policy: String): String = when (policy) {
+    "session" -> "新会话一张"
+    "turn" -> "每轮一张"
+    else -> "关闭"
 }
 
 @Composable

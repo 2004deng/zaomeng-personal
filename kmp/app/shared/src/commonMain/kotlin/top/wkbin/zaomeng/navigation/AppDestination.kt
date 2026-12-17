@@ -40,6 +40,9 @@ data class ModelProfileEditorDestination(val profileId: String = "") : NavKey
 data object ChatDisplaySettingsDestination : NavKey
 
 @Serializable
+data object ImageSettingsDestination : NavKey
+
+@Serializable
 data object PluginsDestination : NavKey
 
 @Serializable

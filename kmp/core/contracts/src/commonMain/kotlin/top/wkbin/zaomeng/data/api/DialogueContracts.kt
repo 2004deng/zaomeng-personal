@@ -208,6 +208,14 @@ data class DialogueSessionDto(
     @SerialName("muted_characters") val mutedCharacters: List<String> = emptyList(),
     @SerialName("story_recap") val storyRecap: StoryRecapDto? = null,
     @SerialName("author_note") val authorNote: AuthorNoteDto = AuthorNoteDto(),
+    /** 会话级配图策略覆盖；空字符串表示沿用全局策略。 */
+    @SerialName("image_policy") val imagePolicy: String = "",
+    /** 服务端解析后的实际生效策略：off / session / turn。 */
+    @SerialName("effective_image_policy") val effectiveImagePolicy: String = "off",
+    /** 会话场景图版本（mtime-size）；空串表示还没有场景图。 */
+    @SerialName("scene_image_version") val sceneImageVersion: String = "",
+    /** 每轮配图版本：turn_id -> mtime-size。 */
+    @SerialName("turn_image_versions") val turnImageVersions: Map<String, String> = emptyMap(),
 )
 
 @Serializable

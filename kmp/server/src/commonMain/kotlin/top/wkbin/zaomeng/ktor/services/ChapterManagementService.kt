@@ -30,6 +30,7 @@ class ChapterManagementService(
     private val llm: LlmClient?,
     private val prompts: PromptLoader?,
     private val projections: SessionProjectionService? = null,
+    private val imageAssets: ImageAssetService? = null,
 ) {
     companion object {
         private const val TAG = "ChapterManagement"
@@ -240,7 +241,12 @@ class ChapterManagementService(
     }
 
     /** 归档会话为章节。对应 Python archive_dialogue_session_as_chapter。 */
-    fun archive(runId: String, sessionId: String, title: String = ""): JsonObject {
+    suspend fun archive(
+        runId: String,
+        sessionId: String,
+        title: String = "",
+        generateIllustration: Boolean = false,
+    ): JsonObject {
         val session = requireSession(runId, sessionId)
         val transcript = transcriptOf(session)
         if (transcript.isEmpty()) throw IllegalArgumentException("这个会话还没有可归档的内容。")
@@ -277,11 +283,23 @@ class ChapterManagementService(
             chapters = normalize(chapters + chapter),
             writeIds = setOfNotNull(chapter["chapter_id"]?.jsonPrimitive?.contentOrNull),
         )
+        val chapterId = chapter["chapter_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (generateIllustration && chapterId.isNotBlank()) {
+            imageAssets?.generateChapterIllustrationIfRequested(runId, chapterId)
+            return storage.listChapters(runId)
+                .firstOrNull { it["chapter_id"]?.jsonPrimitive?.contentOrNull == chapterId }
+                ?: chapter
+        }
         return chapter
     }
 
     /** 对话转小说。对应 Python convert_dialogue_session_to_novel。 */
-    suspend fun convert(runId: String, sessionId: String, title: String = ""): JsonObject {
+    suspend fun convert(
+        runId: String,
+        sessionId: String,
+        title: String = "",
+        generateIllustration: Boolean = false,
+    ): JsonObject {
         val client = requireNotNull(llm) { "LLM 客户端未配置" }
         val loader = requireNotNull(prompts) { "提示词加载器未配置" }
         val session = requireSession(runId, sessionId)
@@ -360,7 +378,7 @@ class ChapterManagementService(
         // 对齐 Python：context_summary = summary or body[:180]
         val contextSummary = summary.ifBlank { body.take(180) }
         val participants = session["participants"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
-        return save(
+        val saved = save(
             runId,
             chapterId = "",
             title = chapterTitle,
@@ -370,6 +388,14 @@ class ChapterManagementService(
             sourceSessionId = session["session_id"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank) ?: sessionId,
             contextSummary = contextSummary,
         )
+        val chapterId = saved["chapter_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (generateIllustration && chapterId.isNotBlank()) {
+            imageAssets?.generateChapterIllustrationIfRequested(runId, chapterId)
+            return storage.listChapters(runId)
+                .firstOrNull { it["chapter_id"]?.jsonPrimitive?.contentOrNull == chapterId }
+                ?: saved
+        }
+        return saved
     }
 
     /** 删除章节。对应 Python delete_chapter。 */
@@ -379,6 +405,10 @@ class ChapterManagementService(
         if (remaining.size == chapters.size) throw NoSuchElementException("Chapter not found: $chapterId")
         // 删除会让后续章节 order 前移，需要重写剩余全部章节；但只删这一个文件。
         writeAll(runId, normalize(remaining), deleteIds = setOf(chapterId))
+        runCatching {
+            val image = storage.imageFile(runId, ImageAssetService.KIND_CHAPTER, chapterId)
+            if (storage.exists(image)) storage.deleteFile(image)
+        }
         return buildJsonObject {
             put("status", "deleted")
             put("chapter_id", chapterId)
@@ -386,7 +416,7 @@ class ChapterManagementService(
     }
 
     /** 从章节继续写作：创建续写会话。对应 Python continue_chapter_writing。 */
-    fun continueWriting(runId: String, chapterId: String): JsonObject {
+    suspend fun continueWriting(runId: String, chapterId: String): JsonObject {
         val chapters = list(runId)
         val chapter = chapters.firstOrNull { it["chapter_id"]?.jsonPrimitive?.contentOrNull == chapterId }
             ?: throw NoSuchElementException("Chapter not found: $chapterId")
@@ -428,7 +458,8 @@ class ChapterManagementService(
             if (index >= 0) this[index] = updated
         }
         writeAll(runId, normalize(updatedChapters), writeIds = setOf(chapterId))
-        return session
+        val sceneImage = imageAssets?.generateSessionSceneIfEnabled(runId, sessionId)
+        return if (sceneImage == null) session else sessionManagement.getDialogueSession(runId, sessionId)
     }
 
     /** 同步会话最新轮次到章节。对应 Python sync_latest_session_to_chapter。 */

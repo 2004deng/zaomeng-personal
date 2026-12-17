@@ -15,8 +15,18 @@ interface ChapterRepository {
     suspend fun searchRunContent(runId: String, query: String): List<SearchResultDto>
     suspend fun askBookQuestion(runId: String, question: String): AskBookResponseDto
     suspend fun saveChapter(runId: String, chapterId: String = "", payload: SaveChapterRequest): ChapterDto
-    suspend fun archiveSessionAsChapter(runId: String, sessionId: String, title: String = ""): ChapterDto
-    suspend fun convertSessionAsNovel(runId: String, sessionId: String, title: String = ""): ChapterDto
+    suspend fun archiveSessionAsChapter(
+        runId: String,
+        sessionId: String,
+        title: String = "",
+        generateIllustration: Boolean = false,
+    ): ChapterDto
+    suspend fun convertSessionAsNovel(
+        runId: String,
+        sessionId: String,
+        title: String = "",
+        generateIllustration: Boolean = false,
+    ): ChapterDto
     suspend fun deleteChapter(runId: String, chapterId: String): JsonObject
     suspend fun continueChapter(runId: String, chapterId: String): DialogueSessionDto
     suspend fun syncChapterSession(runId: String, chapterId: String): ChapterDto

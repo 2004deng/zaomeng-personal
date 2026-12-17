@@ -173,6 +173,13 @@ class KtorSessionClient(
         http.client.put(url(endpoint, "/api/web/runs/$runId/dialogue/sessions/$sessionId/author-note")) { setBody(note) }
     }.body()
 
+    suspend fun updateImagePolicy(runId: String, sessionId: String, policy: String): DialogueSessionDto =
+        decodeSession(request { endpoint ->
+            http.client.put(url(endpoint, "/api/web/runs/$runId/dialogue/sessions/$sessionId/image-policy")) {
+                setBody(UpdateSessionImagePolicyRequest(policy))
+            }
+        })
+
     private suspend fun request(block: suspend (BackendEndpoint) -> HttpResponse): HttpResponse {
         val response = block(endpointProvider.requireKtorEndpoint())
         if (response.status.value !in 200..299) {

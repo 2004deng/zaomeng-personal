@@ -1,12 +1,14 @@
 package top.wkbin.zaomeng.feature.chapters
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -22,6 +24,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -33,6 +37,7 @@ import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.CircularProgressIndicator
 import io.github.suqi8.coui.kmp.basic.EmptyState
 import io.github.suqi8.coui.kmp.basic.EmptyStateSizeType
+import io.github.suqi8.coui.kmp.basic.Checkbox
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.IconButton
 import io.github.suqi8.coui.kmp.basic.SnackbarHostState
@@ -45,6 +50,7 @@ import io.github.suqi8.coui.kmp.icon.extended.Download
 import io.github.suqi8.coui.kmp.icon.extended.Messages
 import io.github.suqi8.coui.kmp.icon.extended.Search
 import io.github.suqi8.coui.kmp.theme.COUITheme
+import androidx.compose.ui.state.ToggleableState
 import kotlinx.coroutines.launch
 import top.wkbin.zaomeng.data.api.ChapterDto
 import top.wkbin.zaomeng.platform.rememberFileExporter
@@ -55,6 +61,7 @@ import top.wkbin.zaomeng.ui.coui.CouiTextField
 import top.wkbin.zaomeng.ui.coui.CouiTopBarStyle
 import top.wkbin.zaomeng.ui.coui.couiPageScroll
 import top.wkbin.zaomeng.ui.coui.isWideWindow
+import top.wkbin.zaomeng.ui.graphics.decodeImageBitmap
 
 @Composable
 fun ChaptersScreen(
@@ -67,13 +74,13 @@ fun ChaptersScreen(
     var editing by remember { mutableStateOf<ChapterDto?>(null) }
     var showCreate by remember { mutableStateOf(false) }
     var showArchive by remember { mutableStateOf(false) }
-    var pendingNovelConversion by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingNovelConversion by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val requestNotificationPermission = rememberNotificationPermissionRequester { granted ->
-        pendingNovelConversion?.let { (sessionId, title) ->
+        pendingNovelConversion?.let { (sessionId, title, generateIllustration) ->
             if (granted) {
-                viewModel.convertSession(sessionId, title)
+                viewModel.convertSession(sessionId, title, generateIllustration)
                 showArchive = false
             } else {
                 showArchive = false
@@ -350,12 +357,15 @@ fun ChaptersScreen(
             items(state.chapters, key = ChapterDto::chapterId) { chapter ->
                 ChapterCard(
                     chapter = chapter,
+                    illustration = state.illustrationBytes[chapter.chapterId],
                     opening = state.openingChapterId == chapter.chapterId,
                     syncing = state.syncingChapterId == chapter.chapterId,
+                    generatingIllustration = state.generatingIllustrationChapterId == chapter.chapterId,
                     canMoveUp = chapter.order > 1,
                     canMoveDown = chapter.order < state.chapters.size,
                     onContinue = { viewModel.continueWriting(chapter.chapterId) },
                     onSync = { viewModel.syncLatestSession(chapter.chapterId) },
+                    onIllustrate = { viewModel.generateIllustration(chapter.chapterId) },
                     onMoveUp = { viewModel.move(chapter.chapterId, chapter.order - 1) },
                     onMoveDown = { viewModel.move(chapter.chapterId, chapter.order + 1) },
                     onEdit = { editing = chapter },
@@ -386,12 +396,12 @@ fun ChaptersScreen(
         if (showArchive) ArchiveSessionDialog(
             sessions = state.sessions,
             onDismiss = { showArchive = false },
-            onArchive = { sessionId, title ->
+            onArchive = { sessionId, title, generateIllustration ->
                 if (viewModel.hasNotificationPermission()) {
-                    viewModel.convertSession(sessionId, title)
+                    viewModel.convertSession(sessionId, title, generateIllustration)
                     showArchive = false
                 } else {
-                    pendingNovelConversion = sessionId to title
+                    pendingNovelConversion = Triple(sessionId, title, generateIllustration)
                     requestNotificationPermission()
                 }
             },
@@ -409,18 +419,35 @@ private fun searchResultKindLabel(kind: String): String = when (kind) {
 @Composable
 private fun ChapterCard(
     chapter: ChapterDto,
+    illustration: ByteArray?,
     opening: Boolean,
     syncing: Boolean,
+    generatingIllustration: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onContinue: () -> Unit,
     onSync: () -> Unit,
+    onIllustrate: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
     Card { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        illustration?.let { bytes ->
+            val bitmap = remember(bytes) { decodeImageBitmap(bytes) }
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = "章节插图",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .clip(RoundedCornerShape(12.dp)),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+        }
         Text(
             "第 ${chapter.order} 章 · ${chapter.title}",
             style = COUITheme.textStyles.headlineXS,
@@ -444,6 +471,13 @@ private fun ChapterCard(
                 minWidth = 0.dp,
             ) {
                 Text(if (opening) "正在入场…" else "继续写作", style = COUITheme.textStyles.buttonM)
+            }
+            Button(
+                onClick = onIllustrate,
+                enabled = !generatingIllustration,
+                minWidth = 0.dp,
+            ) {
+                Text(if (generatingIllustration) "配图中…" else "配图", style = COUITheme.textStyles.buttonM)
             }
             if (chapter.lastSessionId.isNotBlank()) {
                 Button(onClick = onSync, enabled = !syncing, minWidth = 0.dp) {
@@ -527,9 +561,10 @@ private fun ChapterEditorDialog(chapter: ChapterDto? = null, onDismiss: () -> Un
 private fun ArchiveSessionDialog(
     sessions: List<top.wkbin.zaomeng.data.api.DialogueSessionDto>,
     onDismiss: () -> Unit,
-    onArchive: (String, String) -> Unit,
+    onArchive: (String, String, Boolean) -> Unit,
 ) {
     var title by rememberSaveable { mutableStateOf("") }
+    var generateIllustration by rememberSaveable { mutableStateOf(false) }
     CouiAlertDialog(
         onDismissRequest = onDismiss,
         title = "转为小说章节",
@@ -557,6 +592,21 @@ private fun ArchiveSessionDialog(
                         color = COUITheme.colorScheme.labelSecondary,
                     )
                 }
+                item {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            state = ToggleableState(generateIllustration),
+                            onClick = { generateIllustration = !generateIllustration },
+                        )
+                        Text(
+                            "顺便生成插图",
+                            modifier = Modifier.padding(start = 8.dp),
+                            style = COUITheme.textStyles.bodyM,
+                        )
+                    }
+                }
                 if (sessions.isEmpty()) {
                     item {
                         EmptyState(
@@ -568,7 +618,7 @@ private fun ArchiveSessionDialog(
                 }
                 items(sessions, key = { it.sessionId }) { session ->
                     Button(
-                        onClick = { onArchive(session.sessionId, title) },
+                        onClick = { onArchive(session.sessionId, title, generateIllustration) },
                         modifier = Modifier.fillMaxWidth(),
                         minWidth = 0.dp,
                     ) {

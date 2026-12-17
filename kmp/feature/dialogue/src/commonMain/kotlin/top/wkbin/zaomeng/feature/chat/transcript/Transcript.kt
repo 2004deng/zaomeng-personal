@@ -126,6 +126,8 @@ internal fun Transcript(
     modelReasoning: String,
     streamingReplies: List<StreamingReplyPart>,
     pendingUserMessage: PendingUserMessage?,
+    turnImages: Map<String, ByteArray>,
+    onRequestTurnImage: (turnId: String, version: String) -> Unit,
     displayPreferences: ChatDisplayPreferences,
     readingLayout: Boolean,
     actionsEnabled: Boolean,
@@ -150,6 +152,13 @@ internal fun Transcript(
     val speakingId by tts.currentSpeakingId.collectAsStateWithLifecycle()
     val bottomThresholdPx = with(LocalDensity.current) { 24.dp.roundToPx() }
     val transcript = session.transcript
+    val lastIndexByTurn = remember(transcript) {
+        buildMap<String, Int> {
+            transcript.forEachIndexed { index, item ->
+                if (item.turnId.isNotBlank()) put(item.turnId, index)
+            }
+        }
+    }
     var swipeMessageIndex by rememberSaveable(session.runId, session.sessionId) { mutableStateOf<String?>(null) }
     swipeMessageIndex?.let { index ->
         ImportedSwipesDialog(
@@ -378,6 +387,30 @@ internal fun Transcript(
                     }
                     if (!sending && index == latestUserIndex && modelReasoning.isNotBlank()) {
                         ModelReasoningBlock(modelReasoning, streaming = false)
+                    }
+                    if (item.turnId.isNotBlank() && lastIndexByTurn[item.turnId] == index) {
+                        val imageVersion = session.turnImageVersions[item.turnId].orEmpty()
+                        if (imageVersion.isNotBlank()) {
+                            val imageKey = "${item.turnId}|$imageVersion"
+                            LaunchedEffect(imageKey) {
+                                onRequestTurnImage(item.turnId, imageVersion)
+                            }
+                            val imageBytes = turnImages[imageKey]
+                            if (imageBytes != null) {
+                                val bitmap = remember(imageBytes) { decodeImageBitmap(imageBytes) }
+                                if (bitmap != null) {
+                                    Image(
+                                        bitmap = bitmap,
+                                        contentDescription = "本轮配图",
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 240.dp)
+                                            .clip(RoundedCornerShape(12.dp)),
+                                        contentScale = ContentScale.Crop,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -8,6 +8,7 @@ import top.wkbin.zaomeng.data.ReusableCardKind
 import top.wkbin.zaomeng.data.ApiRequestException
 import top.wkbin.zaomeng.data.CardRepository
 import top.wkbin.zaomeng.data.DialogueRepository
+import top.wkbin.zaomeng.data.ImageRepository
 import top.wkbin.zaomeng.data.PluginRepository
 import top.wkbin.zaomeng.data.SessionRepository
 import top.wkbin.zaomeng.data.api.DialogueMemoryDto
@@ -49,6 +50,7 @@ class ChatViewModel(
     private val cards: CardRepository,
     private val preferencesRepository: AppPreferencesRepository,
     private val loadChatSession: LoadChatSessionUseCase,
+    private val images: ImageRepository? = null,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = mutableState.asStateFlow()
@@ -104,8 +106,13 @@ class ChatViewModel(
     private var searchJob: Job? = null
     private var recoveryJob: Job? = null
     private var nextRecoveryRequestId = 0L
+    private var sceneImageJob: Job? = null
+    private var turnImagePollJob: Job? = null
 
     init {
+        streamEngine.onTurnCommitted = { runId, sessionId, turnId ->
+            handleTurnCommitted(runId, sessionId, turnId)
+        }
         viewModelScope.launch {
             preferencesRepository.chatDisplayPreferences.collect { preferences ->
                 mutableState.update { it.copy(chatDisplay = preferences) }
@@ -196,6 +203,8 @@ class ChatViewModel(
             stopContinuousObserve()
             searchJob?.cancel()
             cancelRecoveryRequest()
+            turnImagePollJob?.cancel()
+            sceneImageJob?.cancel()
         }
         val requestId = ++loadRequestId
         // 刷新会换掉整段 transcript，任何在途的"更早消息"分页结果都必须作废。
@@ -285,6 +294,7 @@ class ChatViewModel(
                         error = "",
                     )
                 }
+                syncSceneImage(normalizedRunId, normalizedSessionId, session)
                 if (retained != null) reconcileUnknownSend()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1139,6 +1149,152 @@ class ChatViewModel(
     fun setRelationLock(pairKey: String, locked: Boolean) =
         toolsDelegate.setRelationLock(pairKey, locked)
 
+    fun setImagePolicy(policy: String) = toolsDelegate.setImagePolicy(policy)
+
+    /** 重新生成当前会话的场景图；成功后替换聊天页顶部横幅。 */
+    fun regenerateSceneImage() {
+        val snapshot = state.value
+        if (snapshot.session == null) return
+        val repository = images ?: return
+        if (snapshot.generatingSceneImage) return
+        mutableState.update { it.copy(generatingSceneImage = true, error = "", notice = "") }
+        viewModelScope.launch {
+            try {
+                val asset = repository.generate(snapshot.runId, "session", snapshot.sessionId)
+                val bytes = repository.loadImage(snapshot.runId, "session", snapshot.sessionId, asset.version)
+                updateIfCurrent(snapshot.runId, snapshot.sessionId) { current ->
+                    current.copy(
+                        generatingSceneImage = false,
+                        sceneImage = bytes,
+                        sceneImageVersion = asset.version,
+                        session = current.session?.copy(sceneImageVersion = asset.version) ?: current.session,
+                        notice = "场景图已更新。",
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                updateIfCurrent(snapshot.runId, snapshot.sessionId) { current ->
+                    current.copy(
+                        generatingSceneImage = false,
+                        error = error.readableMessage("生成场景图失败。"),
+                    )
+                }
+            }
+        }
+    }
+
+    /** 由聊天记录按需拉取某轮配图（加载过后由状态缓存）。 */
+    fun requestTurnImage(turnId: String, version: String) {
+        val snapshot = state.value
+        if (turnId.isBlank() || version.isBlank()) return
+        loadTurnImage(snapshot.runId, snapshot.sessionId, turnId, version)
+    }
+
+    private fun syncSceneImage(runId: String, sessionId: String, session: DialogueSessionDto) {
+        val version = session.sceneImageVersion
+        val repository = images
+        if (version.isBlank()) {
+            if (state.value.sceneImage != null || state.value.sceneImageVersion.isNotBlank()) {
+                mutableState.update { current ->
+                    if (current.runId == runId && current.sessionId == sessionId) {
+                        current.copy(sceneImage = null, sceneImageVersion = "")
+                    } else {
+                        current
+                    }
+                }
+            }
+            return
+        }
+        if (state.value.sceneImageVersion == version && state.value.sceneImage != null) return
+        if (repository == null) return
+        sceneImageJob?.cancel()
+        sceneImageJob = viewModelScope.launch {
+            val bytes = runCatching {
+                repository.loadImage(runId, "session", sessionId, version)
+            }.getOrNull()
+            if (bytes == null) return@launch
+            updateIfCurrent(runId, sessionId) { current ->
+                current.copy(sceneImage = bytes, sceneImageVersion = version)
+            }
+        }
+    }
+
+    private fun handleTurnCommitted(runId: String, sessionId: String, turnId: String) {
+        val snapshot = state.value
+        if (snapshot.runId != runId || snapshot.sessionId != sessionId) return
+        val session = snapshot.session ?: return
+        val existing = session.turnImageVersions[turnId].orEmpty()
+        if (existing.isNotBlank()) {
+            loadTurnImage(runId, sessionId, turnId, existing)
+            return
+        }
+        if (session.effectiveImagePolicy != "turn") return
+        turnImagePollJob?.cancel()
+        turnImagePollJob = viewModelScope.launch {
+            repeat(TURN_IMAGE_POLL_ATTEMPTS) {
+                delay(TURN_IMAGE_POLL_INTERVAL_MS)
+                val refreshed = try {
+                    sessions.getSession(runId, sessionId, includeTranscript = false)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    null
+                } ?: return@repeat
+                if (state.value.runId != runId || state.value.sessionId != sessionId) return@launch
+                val version = refreshed.turnImageVersions[turnId].orEmpty()
+                if (version.isNotBlank()) {
+                    updateIfCurrent(runId, sessionId) { current ->
+                        current.copy(
+                            session = current.session?.copy(
+                                imagePolicy = refreshed.imagePolicy,
+                                effectiveImagePolicy = refreshed.effectiveImagePolicy,
+                                sceneImageVersion = refreshed.sceneImageVersion,
+                                turnImageVersions = refreshed.turnImageVersions,
+                            ) ?: current.session,
+                        )
+                    }
+                    loadTurnImage(runId, sessionId, turnId, version)
+                    return@launch
+                }
+                if (refreshed.effectiveImagePolicy != "turn") return@launch
+            }
+        }
+    }
+
+    private fun loadTurnImage(runId: String, sessionId: String, turnId: String, version: String) {
+        val repository = images ?: return
+        val key = "$turnId|$version"
+        val snapshot = state.value
+        if (snapshot.runId != runId || snapshot.sessionId != sessionId) return
+        if (snapshot.turnImages.containsKey(key) || key in snapshot.loadingTurnImages) return
+        mutableState.update { current ->
+            if (current.runId != runId || current.sessionId != sessionId) current
+            else current.copy(loadingTurnImages = current.loadingTurnImages + key)
+        }
+        viewModelScope.launch {
+            val bytes = runCatching {
+                repository.loadImage(runId, "turn", turnId, version)
+            }.getOrNull()
+            updateIfCurrent(runId, sessionId) { current ->
+                current.copy(
+                    loadingTurnImages = current.loadingTurnImages - key,
+                    turnImages = if (bytes == null) current.turnImages else current.turnImages + (key to bytes),
+                )
+            }
+        }
+    }
+
+    private fun updateIfCurrent(
+        runId: String,
+        sessionId: String,
+        transform: (ChatUiState) -> ChatUiState,
+    ) {
+        mutableState.update { current ->
+            if (current.runId == runId && current.sessionId == sessionId) transform(current) else current
+        }
+    }
+
     fun clearNotice() {
         mutableState.update { it.copy(notice = "") }
     }
@@ -1211,5 +1367,7 @@ class ChatViewModel(
         const val INITIAL_TRANSCRIPT_PAGE = 100
         const val EARLIER_TRANSCRIPT_PAGE = 100
         const val CHAT_DRAFT_SAVE_DEBOUNCE_MS = 350L
+        const val TURN_IMAGE_POLL_ATTEMPTS = 60
+        const val TURN_IMAGE_POLL_INTERVAL_MS = 3_000L
     }
 }

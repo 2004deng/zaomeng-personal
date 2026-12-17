@@ -3,6 +3,7 @@ package top.wkbin.zaomeng.feature.chapters
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import top.wkbin.zaomeng.data.ChapterRepository
+import top.wkbin.zaomeng.data.ImageRepository
 import top.wkbin.zaomeng.data.SessionRepository
 import top.wkbin.zaomeng.data.api.ChapterDto
 import top.wkbin.zaomeng.data.api.DialogueSessionDto
@@ -14,6 +15,9 @@ import top.wkbin.zaomeng.platform.NovelConversionForeground
 import top.wkbin.zaomeng.platform.platformIoDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,6 +33,8 @@ import okio.use
 data class ChaptersUiState(
     val loading: Boolean = true,
     val chapters: List<ChapterDto> = emptyList(),
+    val illustrationBytes: Map<String, ByteArray> = emptyMap(),
+    val generatingIllustrationChapterId: String = "",
     val sessions: List<DialogueSessionDto> = emptyList(),
     val saving: Boolean = false,
     val openingChapterId: String = "",
@@ -50,6 +56,7 @@ data class ChaptersUiState(
 class ChaptersViewModel(
     private val chapters: ChapterRepository,
     private val sessions: SessionRepository,
+    private val images: ImageRepository,
     val runId: String,
     private val cacheDir: Path,
     private val novelConversionForeground: NovelConversionForeground,
@@ -67,12 +74,31 @@ class ChaptersViewModel(
         try {
             val chapters = chapters.listChapters(runId)
             val sessions = sessions.listSessions(runId)
-            mutableState.update { it.copy(loading = false, chapters = chapters, sessions = sessions) }
+            val illustrations = loadIllustrations(chapters)
+            mutableState.update {
+                it.copy(
+                    loading = false,
+                    chapters = chapters,
+                    sessions = sessions,
+                    illustrationBytes = illustrations,
+                )
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
             mutableState.update { it.copy(loading = false, error = error.message ?: "无法读取章节工作台。") }
         }
+    }
+
+    private suspend fun loadIllustrations(chapters: List<ChapterDto>): Map<String, ByteArray> = coroutineScope {
+        chapters.filter { it.illustrationVersion.isNotBlank() }.map { chapter ->
+            async {
+                val bytes = runCatching {
+                    images.loadImage(runId, "chapter", chapter.chapterId, chapter.illustrationVersion)
+                }.getOrNull()
+                if (bytes == null) null else chapter.chapterId to bytes
+            }
+        }.awaitAll().filterNotNull().toMap()
     }
 
     fun updateSearchQuery(value: String) {
@@ -143,12 +169,12 @@ class ChaptersViewModel(
         }
     }
 
-    fun archiveSession(sessionId: String, title: String = "") {
+    fun archiveSession(sessionId: String, title: String = "", generateIllustration: Boolean = false) {
         if (state.value.saving || sessionId.isBlank()) return
         viewModelScope.launch {
             mutableState.update { it.copy(saving = true, error = "", message = "") }
             try {
-                chapters.archiveSessionAsChapter(runId, sessionId, title)
+                chapters.archiveSessionAsChapter(runId, sessionId, title, generateIllustration)
                 mutableState.update {
                     it.copy(saving = false, chapters = chapters.listChapters(runId), message = "会话已归档为章节草稿。")
                 }
@@ -160,9 +186,9 @@ class ChaptersViewModel(
         }
     }
 
-    fun convertSession(sessionId: String, title: String = "") {
+    fun convertSession(sessionId: String, title: String = "", generateIllustration: Boolean = false) {
         if (state.value.saving || sessionId.isBlank()) return
-        val started = novelConversionForeground.start(runId, sessionId, title)
+        val started = novelConversionForeground.start(runId, sessionId, title, generateIllustration)
         if (started) {
             mutableState.update {
                 it.copy(message = "已放到后台生成小说章节，完成后会通过通知提醒。")
@@ -170,6 +196,55 @@ class ChaptersViewModel(
         } else {
             mutableState.update {
                 it.copy(error = "无法启动后台小说生成，请稍后重试。")
+            }
+        }
+    }
+
+    /** 为章节生成/更换插图；prompt 留空由服务端按章节内容自动拼。 */
+    fun generateIllustration(chapterId: String) {
+        if (chapterId.isBlank() || state.value.generatingIllustrationChapterId.isNotBlank()) return
+        viewModelScope.launch {
+            mutableState.update {
+                it.copy(
+                    generatingIllustrationChapterId = chapterId,
+                    error = "",
+                    message = "",
+                )
+            }
+            try {
+                val asset = images.generate(
+                    runId = runId,
+                    kind = "chapter",
+                    id = chapterId,
+                )
+                val bytes = images.loadImage(runId, "chapter", chapterId, asset.version)
+                mutableState.update { current ->
+                    current.copy(
+                        generatingIllustrationChapterId = "",
+                        chapters = current.chapters.map { chapter ->
+                            if (chapter.chapterId == chapterId) {
+                                chapter.copy(illustrationVersion = asset.version)
+                            } else {
+                                chapter
+                            }
+                        },
+                        illustrationBytes = if (bytes == null) {
+                            current.illustrationBytes - chapterId
+                        } else {
+                            current.illustrationBytes + (chapterId to bytes)
+                        },
+                        message = "章节配图已生成。",
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                mutableState.update {
+                    it.copy(
+                        generatingIllustrationChapterId = "",
+                        error = error.message ?: "生成章节配图失败。",
+                    )
+                }
             }
         }
     }

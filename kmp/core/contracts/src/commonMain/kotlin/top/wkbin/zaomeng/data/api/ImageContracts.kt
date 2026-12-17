@@ -33,3 +33,43 @@ data class ImageModelsDto(
     val recommended: List<ImageModelOptionDto> = emptyList(),
     val notice: String = "",
 )
+
+/**
+ * 统一图像资产的目标：章节插图 / 会话场景图 / 每轮配图。
+ *
+ * [kind] 取 `chapter`、`session`、`turn`；[id] 分别对应章节 ID、会话 ID、回合 ID。
+ */
+@Serializable
+data class ImageTargetDto(
+    val kind: String = "",
+    val id: String = "",
+)
+
+@Serializable
+data class GenerateRunImageRequest(
+    val target: ImageTargetDto = ImageTargetDto(),
+    /** 留空时由服务端按目标内容自动拼画面描述。 */
+    val prompt: String = "",
+    /** 留空时使用默认尺寸 1024x1024。 */
+    val size: String = "",
+)
+
+@Serializable
+data class ImageAssetDto(
+    val kind: String = "",
+    val id: String = "",
+    /** 文件版本（mtime-size），客户端请求 URL 带它防缓存。 */
+    val version: String = "",
+)
+
+/** 全局配图策略：off / session / turn。 */
+@Serializable
+data class ImagePolicyDto(
+    val policy: String = "off",
+)
+
+/** 会话级覆盖：空字符串表示沿用全局策略。 */
+@Serializable
+data class UpdateSessionImagePolicyRequest(
+    val policy: String = "",
+)

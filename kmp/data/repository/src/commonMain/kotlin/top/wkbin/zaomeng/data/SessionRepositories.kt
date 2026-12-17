@@ -214,6 +214,9 @@ class SessionRepositoryImpl(
     override suspend fun updateAuthorNote(runId: String, sessionId: String, note: AuthorNoteDto): AuthorNoteDto =
         repositoryRequest { ktorSessions.updateAuthorNote(runId, sessionId, note) }
 
+    override suspend fun updateImagePolicy(runId: String, sessionId: String, policy: String): DialogueSessionDto =
+        repositoryRequest { ktorSessions.updateImagePolicy(runId, sessionId, policy) }
+
     override suspend fun recoverSession(
         runId: String,
         sessionId: String,

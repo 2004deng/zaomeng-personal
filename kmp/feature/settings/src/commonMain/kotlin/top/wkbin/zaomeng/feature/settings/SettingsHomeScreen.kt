@@ -33,6 +33,7 @@ fun SettingsHomeScreen(
     showBackButton: Boolean = true,
     onBack: () -> Unit,
     onOpenModelSettings: () -> Unit,
+    onOpenImageSettings: () -> Unit,
     onOpenChatDisplay: () -> Unit,
     onOpenPlugins: () -> Unit,
     onOpenAppearance: () -> Unit,
@@ -60,6 +61,14 @@ fun SettingsHomeScreen(
                             summary = "管理模型档案、服务商和 API Key。",
                             icon = COUIIcons.Tune,
                             onClick = onOpenModelSettings,
+                        )
+                    }
+                    item {
+                        SettingsArrowRow(
+                            title = "配图设置",
+                            summary = "选择新会话或每轮是否自动生成配图。",
+                            icon = COUIIcons.Tune,
+                            onClick = onOpenImageSettings,
                         )
                     }
                     item {
