@@ -146,4 +146,16 @@ class ModelSseTest {
         }
         assertEquals("轻想", chunks[0].choices[0].delta?.reasoning)
     }
+
+    @Test
+    fun `moderation rejections are explained instead of looking like a failure`() {
+        val error = providerError(
+            json.parseToJsonElement(
+                """{"error":{"code":18,"type":"invalid_request_error","message":"Inappropriate input/output rejected for security reasons"}}""",
+            ),
+        )
+        val message = requireNotNull(error).asException().message.orEmpty()
+        assertContains(message, "安全审核")
+        assertContains(message, "security reasons")
+    }
 }

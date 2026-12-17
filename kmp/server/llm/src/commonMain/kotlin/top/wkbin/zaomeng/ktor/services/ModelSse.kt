@@ -51,12 +51,41 @@ internal class ModelSseReader(private val readLine: suspend () -> String?) {
     }
 }
 
+/** 内容审核相关的关键词：OpenAI 的 content_filter、商汤的 security reasons 等。 */
+private val moderationHints = listOf(
+    "security reasons",
+    "inappropriate input",
+    "inappropriate output",
+    "content_filter",
+    "content policy",
+    "content_policy",
+    "moderation",
+    "sensitive content",
+    "unsafe content",
+    "内容安全",
+    "违规内容",
+)
+
 internal data class ProviderError(val message: String, val code: String? = null, val type: String? = null) {
+
+    /** 各家对内容审核的措辞不同，命中任一特征就当成审核拒绝。 */
+    private fun isModerationRejection(): Boolean {
+        val haystack = listOfNotNull(message, code, type).joinToString(" ").lowercase()
+        return moderationHints.any { it in haystack }
+    }
+
     fun asException(httpStatus: Int? = null): IllegalStateException {
         val status = code?.toIntOrNull() ?: httpStatus
         if (status == 429 || listOf(code, type).any {
                 it?.lowercase() in setOf("rate_limit_exceeded", "rate_limit_error", "too_many_requests")
             }) return requireNotNull(modelRateLimitError(429))
+        if (isModerationRejection()) {
+            // 内容安全审核不是故障：换说法或换模型就能继续，别让用户以为服务坏了。
+            return IllegalStateException(
+                "模型服务的安全审核拒绝了这段内容：改写一句再发，或在设置里换一个模型。" +
+                    "（原始提示：" + message.take(200) + "）",
+            )
+        }
         val label = listOfNotNull(code, type).filter(String::isNotBlank).distinct().joinToString(" / ").take(100)
         return IllegalStateException("模型服务错误${if (label.isBlank()) "" else " ($label)"}：${message.take(500)}")
     }
