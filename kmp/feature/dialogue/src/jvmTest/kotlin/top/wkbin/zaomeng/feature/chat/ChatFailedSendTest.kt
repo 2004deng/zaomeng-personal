@@ -114,6 +114,62 @@ class ChatFailedSendTest {
     }
 
     @Test
+    fun `scene image dialog saves chosen model and sends custom prompt`() = runTest(dispatcher) {
+        val f = Fixture()
+        val images = FakeImageRepository()
+        val vm = viewModel(f, images)
+        vm.load("run", "session")
+        advanceUntilIdle()
+
+        vm.openSceneImageDialog()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.sceneImageDialogVisible)
+        assertEquals("sensenova-u1.6-lite", vm.state.value.sceneImageModel)
+        assertTrue(vm.state.value.sceneImageModelOptions.any { it.id == "sensenova-u1.6-lite" })
+
+        vm.updateSceneImagePrompt("雨夜旧宅，两个人隔着门槛对望")
+        vm.updateSceneImageModel("sensenova-u1.5-lite")
+        vm.generateSceneImage()
+        advanceUntilIdle()
+
+        assertEquals("sensenova-u1.5-lite", images.savedModel)
+        assertEquals("雨夜旧宅，两个人隔着门槛对望", images.lastPrompt)
+        assertEquals("run", images.lastRunId)
+        assertEquals("session", images.lastKind)
+        assertEquals("session", images.lastId)
+        assertFalse(vm.state.value.sceneImageDialogVisible)
+        assertEquals("scene-v1", vm.state.value.sceneImageVersion)
+        assertTrue(vm.state.value.sceneImage!!.contentEquals(byteArrayOf(9, 8, 7)))
+    }
+
+    @Test
+    fun `chat model dialog switches channel and saves chosen model`() = runTest(dispatcher) {
+        val f = Fixture()
+        val models = FakeModelSettingsRepository()
+        val vm = viewModel(f, modelSettings = models)
+        vm.load("run", "session")
+        advanceUntilIdle()
+
+        vm.openChatModelDialog()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.chatModelDialogVisible)
+        assertEquals("渠道A · model-a", vm.state.value.chatModelLabel)
+        assertTrue(vm.state.value.chatModelOptions.contains("model-c"))
+
+        vm.selectChatModelProfile("profile-b")
+        advanceUntilIdle()
+        assertEquals("profile-b", models.activeId)
+        assertEquals("渠道B · model-b", vm.state.value.chatModelLabel)
+
+        vm.saveChatModel("model-c")
+        advanceUntilIdle()
+        assertEquals("model-c", models.lastSavedModel)
+        assertEquals("profile-b", models.lastSavedProfileId)
+        assertEquals("渠道B · model-c", vm.state.value.chatModelLabel)
+        assertFalse(vm.state.value.chatModelDialogVisible)
+    }
+
+    @Test
     fun `failed send retains message across reopen without sending automatically`() = runTest(dispatcher) {
         val f = Fixture()
         val first = viewModel(f)
@@ -474,10 +530,121 @@ class ChatFailedSendTest {
         assertNull(preferences.getPendingChatSend("run", "b"))
     }
 
-    private fun viewModel(f: Fixture): ChatViewModel = ChatViewModel(f.dialogue, f.sessions,
+    private fun viewModel(
+        f: Fixture,
+        images: ImageRepository? = null,
+        modelSettings: ModelSettingsRepository? = null,
+    ): ChatViewModel = ChatViewModel(f.dialogue, f.sessions,
         proxy { name, _ -> if (name == "listPlugins") emptyList<Any>() else error(name) },
-        proxy { name, _ -> error(name) }, f.preferences, LoadChatSessionUseCase(f.gateway))
+        proxy { name, _ -> error(name) }, f.preferences, LoadChatSessionUseCase(f.gateway), images, modelSettings)
         .also { stores += ViewModelStore().apply { put("chat", it) } }
+
+    private class FakeModelSettingsRepository : ModelSettingsRepository {
+        private val profiles = mutableListOf(
+            ModelProfileDto(
+                profileId = "profile-a",
+                name = "渠道A",
+                provider = "openai-compatible",
+                model = "model-a",
+                baseUrl = "https://a.example/v1",
+                configured = true,
+                apiKeyConfigured = true,
+            ),
+            ModelProfileDto(
+                profileId = "profile-b",
+                name = "渠道B",
+                provider = "openai-compatible",
+                model = "model-b",
+                baseUrl = "https://b.example/v1",
+                configured = true,
+                apiKeyConfigured = true,
+            ),
+        )
+        var activeId: String = "profile-a"
+        var lastSavedModel: String = ""
+        var lastSavedProfileId: String = ""
+
+        private fun settings(): ModelSettingsDto {
+            val active = profiles.first { it.profileId == activeId }
+            return ModelSettingsDto(
+                provider = active.provider,
+                model = active.model,
+                baseUrl = active.baseUrl,
+                configured = true,
+                activeProfileId = activeId,
+                profiles = profiles.toList(),
+            )
+        }
+
+        override suspend fun discoverModels(request: DiscoverModelsRequest): List<String> =
+            listOf("model-a", "model-b", "model-c")
+
+        override suspend fun getModelSettings(): ModelSettingsDto = settings()
+
+        override suspend fun saveModelSettings(request: SaveModelSettingsRequest): ModelSettingsDto {
+            lastSavedModel = request.model
+            lastSavedProfileId = request.profileId
+            val index = profiles.indexOfFirst { it.profileId == request.profileId }
+            if (index >= 0) profiles[index] = profiles[index].copy(model = request.model)
+            activeId = request.profileId
+            return settings()
+        }
+
+        override suspend fun testModelSettings(request: TestModelSettingsRequest): ModelConnectionTestDto =
+            error("not used")
+
+        override suspend fun detectModelCapabilities(request: TestModelSettingsRequest): ModelCapabilityReportDto =
+            error("not used")
+
+        override suspend fun activateModelProfile(profileId: String): ModelSettingsDto {
+            activeId = profileId
+            return settings()
+        }
+
+        override suspend fun deleteModelProfile(profileId: String): ModelSettingsDto = error("not used")
+    }
+
+    private class FakeImageRepository : ImageRepository {
+        var savedModel: String? = null
+        var lastPrompt: String = ""
+        var lastRunId: String = ""
+        var lastKind: String = ""
+        var lastId: String = ""
+
+        override suspend fun generate(
+            runId: String,
+            kind: String,
+            id: String,
+            prompt: String,
+            size: String,
+        ): ImageAssetDto {
+            lastRunId = runId
+            lastKind = kind
+            lastId = id
+            lastPrompt = prompt
+            return ImageAssetDto(kind = kind, id = id, version = "scene-v1")
+        }
+
+        override suspend fun loadImage(runId: String, kind: String, id: String, version: String): ByteArray =
+            byteArrayOf(9, 8, 7)
+
+        override suspend fun getPolicy(): ImagePolicyDto = ImagePolicyDto()
+
+        override suspend fun savePolicy(policy: String): ImagePolicyDto = ImagePolicyDto(policy)
+
+        override suspend fun getImageModel(): ImageModelDto = ImageModelDto("sensenova-u1.6-lite")
+
+        override suspend fun saveImageModel(model: String): ImageModelDto {
+            savedModel = model
+            return ImageModelDto(model)
+        }
+
+        override suspend fun listImageModels(): ImageModelsDto = ImageModelsDto(
+            recommended = listOf(
+                ImageModelOptionDto(id = "sensenova-u1.6-lite", label = "U1.6 Lite", note = "最新"),
+            ),
+        )
+    }
 
     private class Fixture(mode: String = "act") {
         val data = MemoryPreferences()

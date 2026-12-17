@@ -9,6 +9,7 @@ import top.wkbin.zaomeng.data.ApiRequestException
 import top.wkbin.zaomeng.data.CardRepository
 import top.wkbin.zaomeng.data.DialogueRepository
 import top.wkbin.zaomeng.data.ImageRepository
+import top.wkbin.zaomeng.data.ModelSettingsRepository
 import top.wkbin.zaomeng.data.PluginRepository
 import top.wkbin.zaomeng.data.SessionRepository
 import top.wkbin.zaomeng.data.api.DialogueMemoryDto
@@ -16,7 +17,11 @@ import top.wkbin.zaomeng.data.api.MemoryQualityReportDto
 import top.wkbin.zaomeng.data.api.DialogueSessionDto
 import top.wkbin.zaomeng.data.api.DialogueStreamEvent
 import top.wkbin.zaomeng.data.api.ChatSearchResultDto
+import top.wkbin.zaomeng.data.api.ImageModelOptionDto
+import top.wkbin.zaomeng.data.api.DiscoverModelsRequest
+import top.wkbin.zaomeng.data.api.ModelSettingsDto
 import top.wkbin.zaomeng.data.api.ReusableCardDto
+import top.wkbin.zaomeng.data.api.SaveModelSettingsRequest
 import top.wkbin.zaomeng.data.api.TranscriptItemDto
 import top.wkbin.zaomeng.data.preferences.AppPreferencesRepository
 import top.wkbin.zaomeng.data.preferences.ChatComposerDraft
@@ -51,6 +56,7 @@ class ChatViewModel(
     private val preferencesRepository: AppPreferencesRepository,
     private val loadChatSession: LoadChatSessionUseCase,
     private val images: ImageRepository? = null,
+    private val modelSettings: ModelSettingsRepository? = null,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = mutableState.asStateFlow()
@@ -108,6 +114,7 @@ class ChatViewModel(
     private var nextRecoveryRequestId = 0L
     private var sceneImageJob: Job? = null
     private var turnImagePollJob: Job? = null
+    private var chatModelDiscoveryRequestId = 0L
 
     init {
         streamEngine.onTurnCommitted = { runId, sessionId, turnId ->
@@ -1151,16 +1158,323 @@ class ChatViewModel(
 
     fun setImagePolicy(policy: String) = toolsDelegate.setImagePolicy(policy)
 
-    /** 重新生成当前会话的场景图；成功后替换聊天页顶部横幅。 */
-    fun regenerateSceneImage() {
+    /** 刷新当前生效的对话渠道（模型档案）与模型，用于聊天页按钮标签。 */
+    fun refreshChatModelSettings() {
+        val repository = modelSettings ?: return
+        if (state.value.chatModelLoading) return
+        mutableState.update { it.copy(chatModelLoading = true, chatModelError = "") }
+        viewModelScope.launch {
+            try {
+                val settings = repository.getModelSettings()
+                mutableState.update { current ->
+                    current.copy(
+                        chatModelLoading = false,
+                        chatModelSettings = settings,
+                        chatModelDraft = settings.model,
+                        chatModelLabel = chatModelLabel(settings),
+                    )
+                }
+                if (state.value.chatModelDialogVisible) discoverChatModels()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                mutableState.update { current ->
+                    current.copy(
+                        chatModelLoading = false,
+                        chatModelError = if (current.chatModelDialogVisible) {
+                            error.readableMessage("读取模型设置失败。")
+                        } else {
+                            current.chatModelError
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    fun openChatModelDialog() {
+        if (state.value.session == null) return
+        mutableState.update {
+            it.copy(
+                chatModelDialogVisible = true,
+                chatModelError = "",
+                chatModelDraft = it.chatModelSettings?.model ?: it.chatModelDraft,
+            )
+        }
+        if (modelSettings == null) {
+            mutableState.update { it.copy(chatModelError = "模型设置不可用。") }
+            return
+        }
+        refreshChatModelSettings()
+    }
+
+    fun dismissChatModelDialog() {
+        if (state.value.chatModelSwitching) return
+        chatModelDiscoveryRequestId += 1
+        mutableState.update {
+            it.copy(chatModelDialogVisible = false, chatModelError = "", chatModelDiscovering = false)
+        }
+    }
+
+    fun updateChatModelDraft(value: String) {
+        mutableState.update { it.copy(chatModelDraft = value) }
+    }
+
+    /** 激活某个模型档案（渠道）；随后为它拉取可选模型列表。 */
+    fun selectChatModelProfile(profileId: String) {
+        val repository = modelSettings ?: return
+        val snapshot = state.value
+        if (snapshot.chatModelSwitching) return
+        val settings = snapshot.chatModelSettings ?: return
+        val profile = settings.profiles.firstOrNull { it.profileId == profileId } ?: return
+        if (profile.profileId == settings.activeProfileId) {
+            discoverChatModels()
+            return
+        }
+        chatModelDiscoveryRequestId += 1
+        mutableState.update {
+            it.copy(
+                chatModelSwitching = true,
+                chatModelError = "",
+                chatModelOptions = emptyList(),
+                chatModelDiscovering = false,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val saved = repository.activateModelProfile(profileId)
+                mutableState.update { current ->
+                    current.copy(
+                        chatModelSwitching = false,
+                        chatModelSettings = saved,
+                        chatModelDraft = saved.model,
+                        chatModelLabel = chatModelLabel(saved),
+                        notice = "已切换渠道：" + profile.name.ifBlank { profile.provider.ifBlank { profileId } },
+                    )
+                }
+                if (state.value.chatModelDialogVisible) discoverChatModels()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                mutableState.update {
+                    it.copy(
+                        chatModelSwitching = false,
+                        chatModelError = error.readableMessage("切换模型渠道失败。"),
+                    )
+                }
+            }
+        }
+    }
+
+    /** 拉取当前渠道的模型候选。 */
+    fun discoverChatModels() {
+        val repository = modelSettings ?: return
+        val settings = state.value.chatModelSettings ?: return
+        val profile = settings.profiles.firstOrNull { it.profileId == settings.activeProfileId } ?: return
+        val requestId = ++chatModelDiscoveryRequestId
+        mutableState.update {
+            it.copy(chatModelDiscovering = true, chatModelError = "", chatModelOptions = emptyList())
+        }
+        viewModelScope.launch {
+            try {
+                val models = repository.discoverModels(
+                    DiscoverModelsRequest(baseUrl = profile.baseUrl, profileId = profile.profileId),
+                )
+                if (requestId != chatModelDiscoveryRequestId) return@launch
+                mutableState.update { it.copy(chatModelDiscovering = false, chatModelOptions = models) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (requestId != chatModelDiscoveryRequestId) return@launch
+                mutableState.update {
+                    it.copy(
+                        chatModelDiscovering = false,
+                        chatModelError = error.readableMessage("拉取模型列表失败。"),
+                    )
+                }
+            }
+        }
+    }
+
+    /** 把选中的模型保存到当前生效的模型档案，并立即生效。 */
+    fun saveChatModel(model: String) {
+        val repository = modelSettings ?: return
+        val normalized = model.trim()
+        val snapshot = state.value
+        if (snapshot.chatModelSwitching) return
+        if (normalized.isEmpty()) {
+            mutableState.update { it.copy(chatModelError = "请填写模型名称。") }
+            return
+        }
+        val settings = snapshot.chatModelSettings ?: return
+        val active = settings.profiles.firstOrNull { it.profileId == settings.activeProfileId }
+        if (active == null) {
+            mutableState.update { it.copy(chatModelError = "请先在设置里创建模型档案。") }
+            return
+        }
+        if (normalized == settings.model) {
+            mutableState.update {
+                it.copy(
+                    chatModelDialogVisible = false,
+                    chatModelError = "",
+                    notice = "当前模型已是 $normalized。",
+                )
+            }
+            return
+        }
+        mutableState.update { it.copy(chatModelSwitching = true, chatModelError = "") }
+        viewModelScope.launch {
+            try {
+                val saved = repository.saveModelSettings(
+                    SaveModelSettingsRequest(
+                        provider = active.provider,
+                        model = normalized,
+                        baseUrl = active.baseUrl,
+                        maxTokens = active.maxTokens,
+                        temperature = active.temperature,
+                        reasoningEffort = active.reasoningEffort,
+                        tokenParameter = active.tokenParameter,
+                        responseFormatMode = active.responseFormatMode,
+                        profileId = active.profileId,
+                        profileName = active.name,
+                        createProfile = false,
+                        activateProfile = true,
+                        requestTimeoutSeconds = active.requestTimeoutSeconds,
+                    ),
+                )
+                mutableState.update { current ->
+                    current.copy(
+                        chatModelSwitching = false,
+                        chatModelSettings = saved,
+                        chatModelDraft = saved.model,
+                        chatModelLabel = chatModelLabel(saved),
+                        chatModelDialogVisible = false,
+                        chatModelError = "",
+                        notice = "已切换模型：${saved.model}",
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                mutableState.update {
+                    it.copy(
+                        chatModelSwitching = false,
+                        chatModelError = error.readableMessage("切换模型失败。"),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun chatModelLabel(settings: ModelSettingsDto): String {
+        val active = settings.profiles.firstOrNull { it.profileId == settings.activeProfileId }
+        val channel = active?.name?.takeIf { it.isNotBlank() } ?: active?.provider.orEmpty()
+        val model = settings.model.ifBlank { active?.model.orEmpty() }
+        return listOf(channel, model).filter { it.isNotBlank() }.joinToString(" · ")
+    }
+
+    /** 打开场景图设置：可填画面描述、切换生图模型后再生成。 */
+    fun openSceneImageDialog() {
+        val snapshot = state.value
+        if (snapshot.session == null) return
+        val repository = images ?: return
+        if (snapshot.sceneImageDialogVisible) return
+        mutableState.update { it.copy(sceneImageDialogVisible = true, sceneImageError = "") }
+        if (snapshot.sceneImageModel.isBlank()) {
+            viewModelScope.launch {
+                try {
+                    val model = repository.getImageModel().model
+                    updateIfCurrent(snapshot.runId, snapshot.sessionId) { current ->
+                        if (current.sceneImageModel.isBlank()) current.copy(sceneImageModel = model) else current
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    updateIfCurrent(snapshot.runId, snapshot.sessionId) { current ->
+                        if (current.sceneImageDialogVisible) {
+                            current.copy(sceneImageError = error.readableMessage("读取生图模型失败。"))
+                        } else {
+                            current
+                        }
+                    }
+                }
+            }
+        }
+        loadSceneImageModels()
+    }
+
+    fun updateSceneImagePrompt(value: String) {
+        mutableState.update { it.copy(sceneImagePromptDraft = value) }
+    }
+
+    fun updateSceneImageModel(value: String) {
+        mutableState.update { it.copy(sceneImageModel = value) }
+    }
+
+    /** 拉取生图模型候选：内置推荐在前，接口返回的在后。 */
+    fun loadSceneImageModels() {
+        val snapshot = state.value
+        val repository = images ?: return
+        if (snapshot.loadingSceneImageModels) return
+        mutableState.update { it.copy(loadingSceneImageModels = true, sceneImageError = "") }
+        viewModelScope.launch {
+            try {
+                val result = repository.listImageModels()
+                val options = result.recommended + result.models.map {
+                    ImageModelOptionDto(id = it, label = it, note = "")
+                }
+                updateIfCurrent(snapshot.runId, snapshot.sessionId) { current ->
+                    current.copy(
+                        loadingSceneImageModels = false,
+                        sceneImageModelOptions = options,
+                        sceneImageModelNotice = result.notice,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                updateIfCurrent(snapshot.runId, snapshot.sessionId) { current ->
+                    current.copy(
+                        loadingSceneImageModels = false,
+                        sceneImageError = error.readableMessage("拉取生图模型失败。"),
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissSceneImageDialog() {
+        if (state.value.generatingSceneImage) return
+        mutableState.update { it.copy(sceneImageDialogVisible = false, sceneImageError = "") }
+    }
+
+    /** 用对话框里的描述和模型重新生成当前会话的场景图。 */
+    fun generateSceneImage() {
         val snapshot = state.value
         if (snapshot.session == null) return
         val repository = images ?: return
         if (snapshot.generatingSceneImage) return
-        mutableState.update { it.copy(generatingSceneImage = true, error = "", notice = "") }
+        val prompt = snapshot.sceneImagePromptDraft
+        val model = snapshot.sceneImageModel.trim()
+        mutableState.update {
+            it.copy(
+                generatingSceneImage = true,
+                sceneImageError = "",
+                error = "",
+                notice = "",
+            )
+        }
         viewModelScope.launch {
             try {
-                val asset = repository.generate(snapshot.runId, "session", snapshot.sessionId)
+                if (model.isNotBlank()) {
+                    repository.saveImageModel(model)
+                }
+                val asset = repository.generate(
+                    runId = snapshot.runId,
+                    kind = "session",
+                    id = snapshot.sessionId,
+                    prompt = prompt,
+                )
                 val bytes = repository.loadImage(snapshot.runId, "session", snapshot.sessionId, asset.version)
                 updateIfCurrent(snapshot.runId, snapshot.sessionId) { current ->
                     current.copy(
@@ -1168,6 +1482,8 @@ class ChatViewModel(
                         sceneImage = bytes,
                         sceneImageVersion = asset.version,
                         session = current.session?.copy(sceneImageVersion = asset.version) ?: current.session,
+                        sceneImageDialogVisible = false,
+                        sceneImageError = "",
                         notice = "场景图已更新。",
                     )
                 }
@@ -1177,7 +1493,7 @@ class ChatViewModel(
                 updateIfCurrent(snapshot.runId, snapshot.sessionId) { current ->
                     current.copy(
                         generatingSceneImage = false,
-                        error = error.readableMessage("生成场景图失败。"),
+                        sceneImageError = error.readableMessage("生成场景图失败。"),
                     )
                 }
             }

@@ -1,6 +1,8 @@
 package top.wkbin.zaomeng.data
 
 import top.wkbin.zaomeng.data.api.ImageAssetDto
+import top.wkbin.zaomeng.data.api.ImageModelDto
+import top.wkbin.zaomeng.data.api.ImageModelsDto
 import top.wkbin.zaomeng.data.api.ImagePolicyDto
 import top.wkbin.zaomeng.data.api.KtorImageClient
 
@@ -20,6 +22,12 @@ interface ImageRepository {
     suspend fun getPolicy(): ImagePolicyDto
 
     suspend fun savePolicy(policy: String): ImagePolicyDto
+
+    suspend fun getImageModel(): ImageModelDto
+
+    suspend fun saveImageModel(model: String): ImageModelDto
+
+    suspend fun listImageModels(): ImageModelsDto
 }
 
 class ImageRepositoryImpl(
@@ -61,6 +69,13 @@ class ImageRepositoryImpl(
     override suspend fun getPolicy(): ImagePolicyDto = repositoryRequest { client.getPolicy() }
 
     override suspend fun savePolicy(policy: String): ImagePolicyDto = repositoryRequest { client.savePolicy(policy) }
+
+    override suspend fun getImageModel(): ImageModelDto = repositoryRequest { client.getImageModel() }
+
+    override suspend fun saveImageModel(model: String): ImageModelDto =
+        repositoryRequest { client.saveImageModel(model) }
+
+    override suspend fun listImageModels(): ImageModelsDto = repositoryRequest { client.listImageModels() }
 
     private companion object {
         const val MAX_CACHED_IMAGES = 32

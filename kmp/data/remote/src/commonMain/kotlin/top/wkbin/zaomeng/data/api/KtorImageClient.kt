@@ -51,6 +51,21 @@ class KtorImageClient(
         }
     }.body()
 
+    suspend fun getImageModel(): ImageModelDto = request { endpoint ->
+        http.client.get("${endpoint.baseUrl.trimEnd('/')}/api/web/images/model")
+    }.body()
+
+    suspend fun saveImageModel(model: String): ImageModelDto = request { endpoint ->
+        http.client.put("${endpoint.baseUrl.trimEnd('/')}/api/web/images/model") {
+            contentType(ContentType.Application.Json)
+            setBody(ImageModelDto(model))
+        }
+    }.body()
+
+    suspend fun listImageModels(): ImageModelsDto = request { endpoint ->
+        http.client.get("${endpoint.baseUrl.trimEnd('/')}/api/web/images/models")
+    }.body()
+
     private suspend fun request(block: suspend (BackendEndpoint) -> HttpResponse): HttpResponse {
         val response = block(endpointProvider.requireKtorEndpoint())
         if (response.status.value !in 200..299) {

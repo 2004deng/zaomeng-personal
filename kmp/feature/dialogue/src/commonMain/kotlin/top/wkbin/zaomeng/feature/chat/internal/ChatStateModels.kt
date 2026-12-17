@@ -14,6 +14,8 @@ import top.wkbin.zaomeng.data.api.MemoryQualityReportDto
 import top.wkbin.zaomeng.data.api.DialogueSessionDto
 import top.wkbin.zaomeng.data.api.DialogueStreamEvent
 import top.wkbin.zaomeng.data.api.ChatSearchResultDto
+import top.wkbin.zaomeng.data.api.ImageModelOptionDto
+import top.wkbin.zaomeng.data.api.ModelSettingsDto
 import top.wkbin.zaomeng.data.api.ReusableCardDto
 import top.wkbin.zaomeng.data.api.TranscriptItemDto
 import top.wkbin.zaomeng.data.preferences.AppPreferencesRepository
@@ -143,6 +145,24 @@ data class ChatUiState(
     val sceneImage: ByteArray? = null,
     val sceneImageVersion: String = "",
     val generatingSceneImage: Boolean = false,
+    /** 场景图设置对话框：可指定画面描述和生图模型。 */
+    val sceneImageDialogVisible: Boolean = false,
+    val sceneImagePromptDraft: String = "",
+    val sceneImageModel: String = "",
+    val sceneImageModelOptions: List<ImageModelOptionDto> = emptyList(),
+    val sceneImageModelNotice: String = "",
+    val loadingSceneImageModels: Boolean = false,
+    val sceneImageError: String = "",
+    /** 对话渠道（模型档案）与模型：可从聊天页当前对话切换。 */
+    val chatModelDialogVisible: Boolean = false,
+    val chatModelSettings: ModelSettingsDto? = null,
+    val chatModelDraft: String = "",
+    val chatModelLabel: String = "",
+    val chatModelLoading: Boolean = false,
+    val chatModelSwitching: Boolean = false,
+    val chatModelDiscovering: Boolean = false,
+    val chatModelOptions: List<String> = emptyList(),
+    val chatModelError: String = "",
     /** 每轮配图字节：key = "$turnId|$version"。 */
     val turnImages: Map<String, ByteArray> = emptyMap(),
     val loadingTurnImages: Set<String> = emptySet(),

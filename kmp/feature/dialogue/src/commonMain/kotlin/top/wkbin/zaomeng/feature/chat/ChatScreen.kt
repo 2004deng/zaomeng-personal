@@ -167,7 +167,10 @@ fun ChatScreen(
     DisposableEffect(lifecycleOwner, runId, sessionId) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> viewModel.refreshPluginActions()
+                Lifecycle.Event.ON_START -> {
+                    viewModel.refreshPluginActions()
+                    viewModel.refreshChatModelSettings()
+                }
                 Lifecycle.Event.ON_STOP -> viewModel.pauseContinuousObserve()
                 else -> Unit
             }
@@ -260,6 +263,7 @@ fun ChatScreen(
                                 onPacingChange = viewModel::selectPacing,
                                 onInvokePluginAction = viewModel::invokePluginAction,
                                 onOpenDirector = { directorOpen = true },
+                                onOpenModelDialog = viewModel::openChatModelDialog,
                                 onSend = viewModel::send,
                                 onStopGeneration = viewModel::stopGeneration,
                                 onToggleContinuousObserve = viewModel::toggleContinuousObserve,
@@ -310,7 +314,7 @@ fun ChatScreen(
                             SceneImageBanner(
                                 bytes = state.sceneImage,
                                 generating = state.generatingSceneImage,
-                                onRegenerate = viewModel::regenerateSceneImage,
+                                onRegenerate = viewModel::openSceneImageDialog,
                             )
                         }
                         if (searchOpen) {
@@ -399,7 +403,10 @@ fun ChatScreen(
                 onRecommendScene = viewModel::recommendNextScene,
                 onSwitchScene = viewModel::switchScene,
                 onSetImagePolicy = viewModel::setImagePolicy,
-                onRegenerateSceneImage = viewModel::regenerateSceneImage,
+                onRegenerateSceneImage = {
+                    toolsOpen = false
+                    viewModel.openSceneImageDialog()
+                },
                 onSaveMemory = viewModel::saveMemory,
                 onDeleteMemory = viewModel::deleteMemory,
                 onUpdateAutomaticMemoryStatus = viewModel::updateAutomaticMemoryStatus,
@@ -407,6 +414,28 @@ fun ChatScreen(
                 onRelationLock = viewModel::setRelationLock,
                 onOpenStoryRecap = onOpenStoryRecap,
                 onOpenFactCorrections = { toolsOpen = false; viewModel.showFactCorrections() },
+            )
+        }
+
+        if (state.sceneImageDialogVisible) {
+            SceneImageDialog(
+                state = state,
+                onPromptChange = viewModel::updateSceneImagePrompt,
+                onModelChange = viewModel::updateSceneImageModel,
+                onLoadModels = viewModel::loadSceneImageModels,
+                onDismiss = viewModel::dismissSceneImageDialog,
+                onConfirm = viewModel::generateSceneImage,
+            )
+        }
+
+        if (state.chatModelDialogVisible) {
+            ChatModelDialog(
+                state = state,
+                onDraftChange = viewModel::updateChatModelDraft,
+                onSelectProfile = viewModel::selectChatModelProfile,
+                onDiscoverModels = viewModel::discoverChatModels,
+                onSelectModel = viewModel::saveChatModel,
+                onDismiss = viewModel::dismissChatModelDialog,
             )
         }
 

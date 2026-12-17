@@ -37,7 +37,7 @@ internal fun sharedViewModelModule(platform: AppPlatform) = module {
             novelConversionForeground = platform.novelConversionForeground,
         )
     }
-    viewModel { ChatViewModel(get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { ChatViewModel(get(), get(), get(), get(), get(), get(), get(), get()) }
     viewModel { SettingsViewModel(get(), get(), get()) }
     viewModel { AgentViewModel(get()) }
     viewModel { ModelProfilesViewModel(get()) }

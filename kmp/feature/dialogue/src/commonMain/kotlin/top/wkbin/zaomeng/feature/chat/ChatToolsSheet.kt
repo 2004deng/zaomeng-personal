@@ -403,14 +403,16 @@ fun ChatToolsSheet(
                         style = COUITheme.textStyles.bodyXS,
                         color = COUITheme.colorScheme.labelSecondary,
                     )
-                    if (session?.sceneImageVersion.isNullOrBlank()) {
-                        TextButton(
-                            text = if (state.generatingSceneImage) "场景图生成中…" else "生成场景图",
-                            onClick = onRegenerateSceneImage,
-                            enabled = toolsEnabled && !state.generatingSceneImage,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                    TextButton(
+                        text = when {
+                            state.generatingSceneImage -> "场景图生成中…"
+                            session?.sceneImageVersion.isNullOrBlank() -> "生成场景图"
+                            else -> "更换场景图"
+                        },
+                        onClick = onRegenerateSceneImage,
+                        enabled = toolsEnabled && !state.generatingSceneImage,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
 

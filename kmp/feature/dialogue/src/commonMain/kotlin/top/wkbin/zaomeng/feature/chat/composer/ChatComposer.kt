@@ -134,6 +134,7 @@ internal fun ChatComposer(
     onPacingChange: (String) -> Unit,
     onInvokePluginAction: (ChatPluginAction) -> Unit,
     onOpenDirector: () -> Unit,
+    onOpenModelDialog: () -> Unit,
     onSend: () -> Unit,
     onStopGeneration: () -> Unit,
     onToggleContinuousObserve: () -> Unit,
@@ -287,6 +288,30 @@ internal fun ChatComposer(
                             }
                         }
                     }
+                }
+            }
+            item {
+                Button(
+                    onClick = onOpenModelDialog,
+                    enabled = inputEnabled,
+                    modifier = Modifier.height(36.dp),
+                    cornerRadius = 10.dp,
+                    minWidth = ButtonDefaults.MinWidthSmall,
+                    minHeight = 36.dp,
+                    insideMargin = PaddingValues(horizontal = 10.dp),
+                ) {
+                    Text(
+                        text = state.chatModelLabel.ifBlank { "模型" },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 132.dp),
+                    )
+                    Spacer(Modifier.size(4.dp))
+                    Icon(
+                        imageVector = COUIIcons.ExpandMore,
+                        contentDescription = "切换渠道和模型",
+                        modifier = Modifier.size(16.dp),
+                    )
                 }
             }
             item {
