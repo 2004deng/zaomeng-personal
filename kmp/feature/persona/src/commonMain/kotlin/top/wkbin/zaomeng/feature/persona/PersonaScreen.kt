@@ -2,6 +2,9 @@ package top.wkbin.zaomeng.feature.persona
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -1115,6 +1118,12 @@ private fun PortraitGenerateDialog(
 ) {
     var prompt by rememberSaveable { mutableStateOf("") }
     var model by rememberSaveable { mutableStateOf(state.imageModel) }
+    // 拉回推荐后模型框还空着就先用第一个，省得再点一次。
+    LaunchedEffect(state.imageModelOptions) {
+        if (model.isBlank() && state.imageModelOptions.isNotEmpty()) {
+            model = state.imageModelOptions.first().id
+        }
+    }
     CouiAlertDialog(
         onDismissRequest = { if (!state.generatingPortrait) onDismiss() },
         title = "生成人物立绘",
@@ -1146,27 +1155,39 @@ private fun PortraitGenerateDialog(
                     enabled = !state.loadingImageModels && !state.generatingPortrait,
                     minWidth = 0.dp,
                 )
-                if (state.imageModelNotice.isNotBlank()) {
-                    Text(
-                        state.imageModelNotice,
-                        style = COUITheme.textStyles.bodyXS,
-                        color = COUITheme.colorScheme.labelSecondary,
-                    )
-                }
-                state.imageModelOptions.take(12).forEach { candidate ->
-                    TextButton(
-                        text = candidate.label.ifBlank { candidate.id },
-                        onClick = { model = candidate.id },
-                        enabled = !state.generatingPortrait,
-                        minWidth = 0.dp,
-                        textStyle = COUITheme.textStyles.bodyXS,
-                    )
-                    if (candidate.note.isNotBlank()) {
-                        Text(
-                            candidate.note,
-                            style = COUITheme.textStyles.bodyXS,
-                            color = COUITheme.colorScheme.labelSecondary,
-                        )
+                if (state.imageModelOptions.isNotEmpty() || state.imageModelNotice.isNotBlank()) {
+                    // 候选可能很多，键盘弹出后空间更小：限制高度并允许滚动，
+                    // 否则弹窗会把后面的候选直接裁掉。
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 232.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (state.imageModelNotice.isNotBlank()) {
+                            Text(
+                                state.imageModelNotice,
+                                style = COUITheme.textStyles.bodyXS,
+                                color = COUITheme.colorScheme.labelSecondary,
+                            )
+                        }
+                        state.imageModelOptions.take(12).forEach { candidate ->
+                            TextButton(
+                                text = candidate.label.ifBlank { candidate.id },
+                                onClick = { model = candidate.id },
+                                enabled = !state.generatingPortrait,
+                                minWidth = 0.dp,
+                                textStyle = COUITheme.textStyles.bodyXS,
+                            )
+                            if (candidate.note.isNotBlank()) {
+                                Text(
+                                    candidate.note,
+                                    style = COUITheme.textStyles.bodyXS,
+                                    color = COUITheme.colorScheme.labelSecondary,
+                                )
+                            }
+                        }
                     }
                 }
                 if (state.portraitError.isNotBlank()) {
