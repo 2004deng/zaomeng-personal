@@ -99,7 +99,7 @@ class KtorSessionClient(
         val path = "/api/web/runs/${runId.encodeURLPathPart()}/dialogue/sessions/${sessionId.encodeURLPathPart()}/export-sillytavern"
         return http.client.prepareGet(url(endpoint, path)).execute { response ->
             if (response.status.value !in 200..299) {
-                throw IllegalStateException("Ktor request failed: ${response.status.value} ${response.bodyAsText()}")
+                throw IllegalStateException(response.userFacingError())
             }
             consume(response)
         }
@@ -178,7 +178,7 @@ class KtorSessionClient(
         if (response.status.value !in 200..299) {
             throw KtorSessionRequestException(
                 statusCode = response.status.value,
-                message = "Ktor request failed: ${response.status.value} ${response.bodyAsText()}",
+                message = response.userFacingError(),
             )
         }
         return response

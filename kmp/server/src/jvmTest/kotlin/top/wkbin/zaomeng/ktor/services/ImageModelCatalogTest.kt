@@ -18,7 +18,7 @@ class ImageModelCatalogTest {
     @Test
     fun senseNovaRecommendationStartsWithTheNewestModel() {
         val recommended = ImageModelCatalog.recommendedFor("https://token.sensenova.cn/v1")
-        assertEquals("sensenova-u1.5-lite", recommended.first().id)
+        assertEquals("sensenova-u1.6-lite", recommended.first().id)
         assertTrue(recommended.all { it.note.isNotBlank() })
     }
 
@@ -113,5 +113,20 @@ class ImageModelCatalogTest {
         } finally {
             server.stop(0)
         }
+    }
+
+    @Test
+    fun unexpectedFailuresStillBecomeReadableImageErrors() = runBlocking<Unit> {
+        val root = Files.createTempDirectory("zaomeng-image-guard").toFile().absolutePath.toPath()
+        val storage = StorageService(root)
+        val keys = ModelApiKeyService(FileSecureKeyValueStore(root / "test.properties"))
+        SettingsManagementService(storage, keys).saveModelSettings(
+            "openai-compatible", "sensenova-6.5-pro", "https://token.sensenova.cn/v1", "test-key",
+        )
+        // Key 读取本身抛异常时也不能落到通用的 Internal server error。
+        val images = ImageGenerationService(storage, apiKey = { error("keystore is locked") })
+        val error = assertFailsWith<ImageGenerationException> { images.listModels() }
+        assertContains(error.message.orEmpty(), "keystore is locked")
+        assertEquals(false, error.badRequest)
     }
 }

@@ -16,9 +16,7 @@ import io.ktor.http.Headers
 import io.ktor.http.contentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.encodeURLPathPart
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import top.wkbin.zaomeng.backend.BackendEndpointProvider
 import top.wkbin.zaomeng.backend.BackendEndpoint
 
@@ -91,7 +89,7 @@ class KtorPersonaClient(
         val response = http.client.get("${url(endpointProvider.requireKtorEndpoint(), runId, character)}/avatar")
         if (response.status.value == 404) return null
         if (response.status.value !in 200..299) {
-            throw IllegalStateException("Ktor request failed: ${response.status.value} ${response.bodyAsText()}")
+            throw IllegalStateException(response.userFacingError())
         }
         return response.body()
     }
@@ -128,17 +126,9 @@ class KtorPersonaClient(
     private suspend fun request(block: suspend (BackendEndpoint) -> HttpResponse): HttpResponse {
         val response = block(endpointProvider.requireKtorEndpoint())
         if (response.status.value !in 200..299) {
-            throw IllegalStateException(serverMessage(response))
+            throw IllegalStateException(response.userFacingError())
         }
         return response
     }
 
-    /** 后端的错误文案本身就是给用户看的，优先取 `{"error":"..."}` 里的那句。 */
-    private suspend fun serverMessage(response: HttpResponse): String {
-        val body = response.bodyAsText()
-        val fromJson = runCatching {
-            ((Json.parseToJsonElement(body) as? JsonObject)?.get("error") as? JsonPrimitive)?.content
-        }.getOrNull()?.takeIf { it.isNotBlank() }
-        return fromJson ?: ("请求失败：HTTP ${response.status.value} $body")
-    }
 }

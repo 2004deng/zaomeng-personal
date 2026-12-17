@@ -315,7 +315,7 @@ SillyTavern 角色卡支持传统 JSON、V2/V3 JSON 和带 `chara`/`ccv3` 元数
 | GET | `/api/web/sessions` | 公共会话分页 Query | `200 SessionsPageResponse`，跨书卷最近会话 |
 | DELETE | `/api/web/sessions` | `DeleteSessionsRequest` | `200` 批量删除结果 |
 | GET | `/api/web/runs/{run_id}/dialogue/sessions` | 公共会话分页 Query | `200 SessionsPageResponse` |
-| POST | `/api/web/runs/{run_id}/dialogue/sessions` | `CreateDialogueSessionRequest` | `201` 会话对象 |
+| POST | `/api/web/runs/{run_id}/dialogue/sessions` | `CreateDialogueSessionRequest` | `201` 会话对象；开场调用模型失败时为 `500`，`error` 形如 `创建会话失败：<原因>`，会话已回滚删除 |
 | GET | `/api/web/runs/{run_id}/dialogue/card-greetings` | 无 | `200 CardGreetingsDto`，含 `character`、`options`、`revision` 和可选的 `next_alternate_index`；书卷不存在为 `404` |
 | PUT | `/api/web/runs/{run_id}/dialogue/card-greetings` | `{"revision":"…","index":1,"text":"开场白"}` | 更新一条开场并返回 `200 CardGreetingsDto`。参数无效为 `400`，角色卡不存在为 `404`，版本过期为 `409` |
 | POST | `/api/web/runs/{run_id}/dialogue/sessions/import-sillytavern` | `{"filename":"会话.jsonl","content_base64":"…"}` | `201` 新建轻量会话；文件或角色映射无效返回 `400`，目标不存在返回 `404` |

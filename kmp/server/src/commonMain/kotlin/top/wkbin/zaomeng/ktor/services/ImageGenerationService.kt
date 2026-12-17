@@ -11,6 +11,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -21,6 +22,7 @@ import kotlinx.serialization.json.contentOrNull
 import okio.ByteString.Companion.decodeBase64
 import okio.Path.Companion.toPath
 import top.wkbin.zaomeng.data.api.ImageModelsDto
+import top.wkbin.zaomeng.platform.PlatformLog
 import top.wkbin.zaomeng.platform.createHttpClientEngine
 import top.wkbin.zaomeng.platform.platformIoDispatcher
 
@@ -63,7 +65,10 @@ class ImageGenerationService(
      * 接口的 `/models` 是对话模型清单，商汤日日新的生图模型不在其中，所以即使请求成功
      * 也可能一个生图模型都没有。接口失败时仍返回内置推荐，界面不至于空白。
      */
-    suspend fun listModels(): ImageModelsDto = withContext(platformIoDispatcher) {
+    suspend fun listModels(): ImageModelsDto = guard("拉取模型列表") { loadModels() }
+
+    /** 见 [generate]：任何未预期的异常都换成能读的文案。 */
+    private suspend fun loadModels(): ImageModelsDto = withContext(platformIoDispatcher) {
         val settings = storage.readModelSettings()
             ?: throw ImageGenerationException("请先配置模型接口地址。", badRequest = true)
         val activeProfile = settings.profiles.firstOrNull { it.profileId == settings.activeProfileId }
@@ -91,6 +96,20 @@ class ImageGenerationService(
         )
     }
 
+    /** 收口未预期的异常：带上异常类型和原始消息，便于定位又不必暴露堆栈。 */
+    private suspend fun <T> guard(action: String, block: suspend () -> T): T = try {
+        block()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: ImageGenerationException) {
+        throw error
+    } catch (error: Throwable) {
+        PlatformLog.e(TAG, "image $action failed", error)
+        val kind = error::class.simpleName ?: "未知错误"
+        val reason = error.message?.takeIf { it.isNotBlank() } ?: "没有更多信息"
+        throw ImageGenerationException("${action}失败（$kind）：$reason")
+    }
+
     private suspend fun fetchModelIds(baseUrl: String, key: String): List<String> {
         val response = httpClient.get(baseUrl + "/models") {
             header(HttpHeaders.Authorization, "Bearer " + key)
@@ -105,7 +124,16 @@ class ImageGenerationService(
             .sorted()
     }
 
-    suspend fun generate(prompt: String, size: String = "1024x1024"): ByteArray = withContext(platformIoDispatcher) {
+    /**
+     * 生成一张图。
+     *
+     * 所有失败都抛 [ImageGenerationException]：路由据此回 400/502 并把文案交给界面，
+     * 否则 StatusPages 只会回一句 Internal server error，用户看不到原因。
+     */
+    suspend fun generate(prompt: String, size: String = "1024x1024"): ByteArray =
+        guard("生成图片") { requestImage(prompt, size) }
+
+    private suspend fun requestImage(prompt: String, size: String): ByteArray = withContext(platformIoDispatcher) {
         val trimmed = prompt.trim()
         if (trimmed.isEmpty()) throw ImageGenerationException("请先写下画面描述。", badRequest = true)
         val settings = storage.readModelSettings()
@@ -158,6 +186,7 @@ class ImageGenerationService(
     )
 
     private companion object {
+        const val TAG = "ZaomengImage"
         val IMAGE_MODEL_FILE = "settings/image-model.txt".toPath()
         val whitespace = Regex("\\s+")
 

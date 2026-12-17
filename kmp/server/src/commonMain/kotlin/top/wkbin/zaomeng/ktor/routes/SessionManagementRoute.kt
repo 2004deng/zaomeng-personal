@@ -9,6 +9,7 @@ import io.ktor.server.routing.*
 import io.ktor.utils.io.writeStringUtf8
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
+import top.wkbin.zaomeng.platform.PlatformLog
 import top.wkbin.zaomeng.platform.platformIoDispatcher
 import top.wkbin.zaomeng.ktor.models.*
 import top.wkbin.zaomeng.ktor.services.*
@@ -147,8 +148,14 @@ fun Route.sessionManagementRoutes(sessionService: SessionManagementService) {
             call.respondError(HttpStatusCode.NotFound, (e.message ?: "Run not found"))
         } catch (e: IllegalArgumentException) {
             call.respondError(HttpStatusCode.BadRequest, (e.message ?: "Invalid request"))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            call.respondError(HttpStatusCode.InternalServerError, "Failed to create session")
+            // 开场要调一次模型，最常见的失败是模型调用本身（Key、限流、网络）。
+            // 不能只回一句 Failed to create session：用户看不出是哪儿的问题。
+            PlatformLog.e("ZaomengSession", "create dialogue session failed", e)
+            val reason = e.message?.takeIf { it.isNotBlank() } ?: "未知原因"
+            call.respondError(HttpStatusCode.InternalServerError, "创建会话失败：$reason")
         }
     }
 

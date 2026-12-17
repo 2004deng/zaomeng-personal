@@ -14,7 +14,8 @@ internal object ImageModelCatalog {
 
     /** 商汤日日新：新模型发布后在这里补一行，旧的保留，界面按顺序展示。 */
     private val senseNova = listOf(
-        ImageModelOptionDto("sensenova-u1.5-lite", "日日新 U1.5 Lite", "最新：生成与编辑一体，最高 4K"),
+        ImageModelOptionDto("sensenova-u1.6-lite", "日日新 U1.6 Lite", "最新：生成与编辑一体，最高 4K"),
+        ImageModelOptionDto("sensenova-u1.5-lite", "日日新 U1.5 Lite", "上一代：生成与编辑一体，最高 4K"),
         ImageModelOptionDto("sensenova-u1.5-fast", "日日新 U1.5 Fast", "U1.5 加速版"),
         ImageModelOptionDto("sensenova-u1-fast", "日日新 U1 Fast", "初代加速版"),
     )

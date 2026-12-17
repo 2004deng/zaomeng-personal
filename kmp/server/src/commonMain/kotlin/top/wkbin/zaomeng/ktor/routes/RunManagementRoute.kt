@@ -81,7 +81,9 @@ fun Route.runManagementRoutes(
         } catch (e: IllegalArgumentException) {
             call.respondError(HttpStatusCode.BadRequest, (e.message ?: "Invalid request"))
         } catch (e: Exception) {
-            call.respondError(HttpStatusCode.InternalServerError, "Failed to create run")
+            PlatformLog.e("ZaomengRun", "create run failed", e)
+            val reason = e.message?.takeIf { it.isNotBlank() } ?: "未知原因"
+            call.respondError(HttpStatusCode.InternalServerError, "创建书卷失败：$reason")
         }
     }
 
