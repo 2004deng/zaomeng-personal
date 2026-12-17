@@ -18,6 +18,7 @@ import top.wkbin.zaomeng.data.api.WorldMemoryDto
 import top.wkbin.zaomeng.data.api.ImageModelDto
 import top.wkbin.zaomeng.data.api.AvailableModelsDto
 import top.wkbin.zaomeng.data.api.ImageModelsDto
+import top.wkbin.zaomeng.data.api.PortraitCandidatesDto
 import top.wkbin.zaomeng.domain.run.RunReviewGateway
 
 class PersonaRepositoryImpl(
@@ -86,12 +87,45 @@ class PersonaRepositoryImpl(
         return repositoryRequest { ktorPersona.getAvatar(runId, character)?.also { avatarCache[key] = it } }
     }
 
-    override suspend fun generatePersonaAvatar(runId: String, character: String, prompt: String): PersonaAvatarDto =
+    override suspend fun generatePersonaAvatar(
+        runId: String,
+        character: String,
+        prompt: String,
+        size: String,
+    ): PersonaAvatarDto =
         repositoryRequest {
-            ktorPersona.generateAvatar(runId, character, prompt).also {
+            ktorPersona.generateAvatar(runId, character, prompt, size).also {
                 avatarCache.keys.removeAll { key -> key.startsWith("$runId|$character|") }
             }
         }
+
+    override suspend fun generatePersonaAvatarCandidates(
+        runId: String,
+        character: String,
+        prompt: String,
+        size: String,
+        count: Int,
+    ): PortraitCandidatesDto = repositoryRequest {
+        ktorPersona.generateAvatarCandidates(runId, character, prompt, size, count)
+    }
+
+    override suspend fun getPortraitCandidate(
+        runId: String,
+        character: String,
+        candidateId: String,
+    ): ByteArray? = repositoryRequest {
+        ktorPersona.getAvatarCandidate(runId, character, candidateId)
+    }
+
+    override suspend fun selectPersonaAvatarCandidate(
+        runId: String,
+        character: String,
+        candidateId: String,
+    ): PersonaAvatarDto = repositoryRequest {
+        ktorPersona.selectAvatarCandidate(runId, character, candidateId).also {
+            avatarCache.keys.removeAll { key -> key.startsWith("$runId|$character|") }
+        }
+    }
 
     override suspend fun listImageModels(): ImageModelsDto = repositoryRequest { ktorPersona.listImageModels() }
 

@@ -91,11 +91,27 @@ CI 每次 push 自动出包：`versionCode = 171 + 运行号`，`versionName = 2
   本机 APK 在 `kmp/app/androidApp/build/outputs/ci-release/2.1.21-personal.54/androidApp-release.apk`，
   SHA-256 `e147441b17e4c314fc6302829ab883a5c557d497ca18c47580a738281f81663a`，签名与版本已校验。
 
+## 立绘补齐（2026-12-18 续）
+
+- **尺寸可选**：`ImageGenerationService.normalizeSize` 校验 512–4096、32 的倍数、最长边不超过
+  最短边 3 倍；所有生图（含头像、章节配图等）走同一校验。立绘弹窗提供方形 / 竖版 / 长竖版 /
+  横版预设并可直接填自定义尺寸。
+- **自动拼提示词**：`PortraitPrompts` 按已保存人物档案的 `core_identity`、`gender`、
+  `age_stage`、`appearance_feature`、`temperament_type`、`habit_action` 等拼画面描述；
+  立绘弹窗画面描述留空即自动使用，生成后可在弹窗看到实际使用的描述。
+- **多张候选与挑选**：新增 `POST /avatar/candidates`、`GET /avatar/candidates/{candidate_id}`、
+  `POST /avatar/candidates/{candidate_id}/select`；一次生成 1–4 张（并行，部分失败保留成功张数），
+  候选存 `runs/<run>/avatar-candidates/<角色名哈希>/`，点选后才覆盖头像；生成新批次、采用候选、
+  上传头像或删除人物时清理候选目录。旧的 `/avatar/generate` 保留兼容。
+- 回归：`ImageModelCatalogTest` 新增尺寸校验与多候选部分失败用例；新增 `PersonaPortraitTest`
+  （档案拼词、候选不提前覆盖头像、采用后清理）。`:ciJvmTest`（18/18）与
+  `:app:androidApp:assembleDebug` 已通过。
+
 ## 已知缺口（按性价比排序）
 
-1. 立绘尺寸写死 `1024x1024`，没传 `watermark:false`——用户验证出图后先修这两点。
-2. 生图没接「从人物档案自动拼提示词」（`core_identity`、外貌字段都现成）。
-3. 一次只出一张、直接覆盖头像，没有多张挑选或预览确认。
+1. ~~立绘尺寸写死 `1024x1024`，没传 `watermark:false`~~——已完成（`watermark:false` 在 .54 已加，尺寸在续轮补齐）。
+2. ~~生图没接「从人物档案自动拼提示词」~~——已完成（见上节）。
+3. ~~一次只出一张、直接覆盖头像，没有多张挑选或预览确认~~——已完成（见上节）。
 4. `SettingsManagementService.saveModelSettings/deleteProfile` 读改写无锁（`SimpleLock.withLock` 非 inline，要先把函数体抽成私有实现再包锁）。
 5. compaction 后 `messages` 表旧行不回收（`DomainStore.kt:172-187`、`DomainDao.kt:76-93`），长期无界增长，改动有丢数据风险。
 6. 头像主线程解码 + 重复请求（`SessionsScreen.kt:879`、`CardPlayScreen.kt:117`、`RunDetailScreen.kt:1345`）。

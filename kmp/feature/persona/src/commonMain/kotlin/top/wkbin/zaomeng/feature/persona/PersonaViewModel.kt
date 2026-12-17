@@ -47,6 +47,12 @@ data class PersonaNotice(
     val message: String,
 )
 
+/** 一张立绘候选：id 用于回传采用，bytes 用于界面预览。 */
+data class PortraitCandidate(
+    val id: String,
+    val bytes: ByteArray,
+)
+
 data class PersonaUiState(
     val runId: String = "",
     val character: String = "",
@@ -65,8 +71,16 @@ data class PersonaUiState(
     val isSaving: Boolean = false,
     val isDeleting: Boolean = false,
     val suggestingField: String? = null,
+    /** 立绘对话框是否打开。 */
+    val showPortraitDialog: Boolean = false,
     /** 正在用生图模型生成人物立绘。 */
     val generatingPortrait: Boolean = false,
+    /** 已取回的候选立绘，用户点选后才写入头像。 */
+    val portraitCandidates: List<PortraitCandidate> = emptyList(),
+    /** 正在采用的候选 id；为空表示未在采用。 */
+    val selectingPortraitCandidateId: String = "",
+    /** 服务端实际使用的画面描述，留空自动生成时用于展示。 */
+    val portraitPromptUsed: String = "",
     val imageModel: String = "",
     /** 生图模型候选：内置推荐在前，接口返回的在后。 */
     val imageModelOptions: List<ImageModelOptionDto> = emptyList(),
@@ -130,34 +144,136 @@ class PersonaViewModel(
         }
     }
 
-    /**
-     * 用生图模型生成人物立绘并写回头像。
-     *
-     * [model] 非空时先保存模型名，方便第一次使用；失败只写 [PersonaUiState.portraitError]，不弹窗。
-     */
-    fun generatePortrait(prompt: String, model: String) {
+    fun openPortraitDialog() {
+        _uiState.update {
+            it.copy(
+                showPortraitDialog = true,
+                portraitError = "",
+                portraitCandidates = emptyList(),
+                selectingPortraitCandidateId = "",
+                portraitPromptUsed = "",
+            )
+        }
+    }
+
+    /** 关闭立绘对话框；生成或采用进行中时不关，避免状态跑到看不见的地方。 */
+    fun dismissPortraitDialog() {
         val snapshot = _uiState.value
-        if (snapshot.generatingPortrait) return
+        if (snapshot.generatingPortrait || snapshot.selectingPortraitCandidateId.isNotBlank()) return
+        _uiState.update {
+            it.copy(
+                showPortraitDialog = false,
+                portraitError = "",
+                portraitCandidates = emptyList(),
+                portraitPromptUsed = "",
+            )
+        }
+    }
+
+    /**
+     * 生成一批立绘候选，等用户点选后再写回头像。
+     *
+     * [prompt] 留空时服务端按人物档案自动拼画面描述；[model] 非空时先保存模型名，
+     * 方便第一次使用；失败只写 [PersonaUiState.portraitError]，不弹窗。
+     */
+    fun generatePortraitCandidates(prompt: String, model: String, size: String, count: Int) {
+        val snapshot = _uiState.value
+        if (snapshot.generatingPortrait || snapshot.selectingPortraitCandidateId.isNotBlank()) return
         if (snapshot.runId.isBlank() || snapshot.character.isBlank()) return
-        if (prompt.isBlank()) {
-            _uiState.update { it.copy(portraitError = "请先写下画面描述。") }
+        if (count !in 1..4) {
+            _uiState.update { it.copy(portraitError = "候选张数需在 1–4 之间。") }
             return
         }
-        _uiState.update { it.copy(generatingPortrait = true, portraitError = "") }
+        _uiState.update {
+            it.copy(
+                generatingPortrait = true,
+                portraitError = "",
+                portraitCandidates = emptyList(),
+                portraitPromptUsed = "",
+            )
+        }
         viewModelScope.launch {
             try {
                 if (model.isNotBlank()) {
                     repository.saveImageModel(model)
                     _uiState.update { it.copy(imageModel = model.trim()) }
                 }
-                repository.generatePersonaAvatar(snapshot.runId, snapshot.character, prompt)
-                _uiState.update { it.copy(generatingPortrait = false) }
-                load(snapshot.runId, snapshot.character)
+                val batch = repository.generatePersonaAvatarCandidates(
+                    runId = snapshot.runId,
+                    character = snapshot.character,
+                    prompt = prompt,
+                    size = size,
+                    count = count,
+                )
+                val candidates = batch.candidates.mapNotNull { candidate ->
+                    val bytes = runCatching {
+                        repository.getPortraitCandidate(snapshot.runId, snapshot.character, candidate.id)
+                    }.getOrNull()
+                    bytes?.takeIf { it.isNotEmpty() }?.let { PortraitCandidate(candidate.id, it) }
+                }
+                if (candidates.isEmpty()) {
+                    _uiState.update { current ->
+                        if (!current.matches(snapshot.runId, snapshot.character)) return@update current
+                        current.copy(
+                            generatingPortrait = false,
+                            portraitError = "候选立绘下载失败，请稍后重试。",
+                        )
+                    }
+                } else {
+                    _uiState.update { current ->
+                        if (!current.matches(snapshot.runId, snapshot.character)) return@update current
+                        current.copy(
+                            generatingPortrait = false,
+                            portraitCandidates = candidates,
+                            portraitPromptUsed = batch.prompt,
+                            portraitError = batch.notice,
+                        )
+                    }
+                }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                _uiState.update {
-                    it.copy(generatingPortrait = false, portraitError = error.message ?: "生图失败，请稍后重试。")
+                _uiState.update { current ->
+                    if (!current.matches(snapshot.runId, snapshot.character)) return@update current
+                    current.copy(
+                        generatingPortrait = false,
+                        portraitError = readableError(error, "生图失败，请稍后重试。"),
+                    )
+                }
+            }
+        }
+    }
+
+    /** 采用某张候选作为头像；成功后关闭对话框并提示。 */
+    fun selectPortraitCandidate(candidateId: String) {
+        val snapshot = _uiState.value
+        if (snapshot.selectingPortraitCandidateId.isNotBlank() || snapshot.generatingPortrait) return
+        if (snapshot.runId.isBlank() || snapshot.character.isBlank()) return
+        _uiState.update {
+            it.copy(selectingPortraitCandidateId = candidateId, portraitError = "")
+        }
+        viewModelScope.launch {
+            try {
+                repository.selectPersonaAvatarCandidate(snapshot.runId, snapshot.character, candidateId)
+                _uiState.update { current ->
+                    if (!current.matches(snapshot.runId, snapshot.character)) return@update current
+                    current.copy(
+                        selectingPortraitCandidateId = "",
+                        portraitCandidates = emptyList(),
+                        portraitPromptUsed = "",
+                        showPortraitDialog = false,
+                        notice = notice("立绘已更新。"),
+                    )
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.update { current ->
+                    if (!current.matches(snapshot.runId, snapshot.character)) return@update current
+                    current.copy(
+                        selectingPortraitCandidateId = "",
+                        portraitError = readableError(error, "采用立绘失败，请稍后重试。"),
+                    )
                 }
             }
         }

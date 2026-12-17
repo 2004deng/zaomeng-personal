@@ -21,6 +21,7 @@ import top.wkbin.zaomeng.data.api.PersonaIssueDto
 import top.wkbin.zaomeng.data.api.PersonaQualityReportDto
 import top.wkbin.zaomeng.data.api.PersonaReviewDto
 import top.wkbin.zaomeng.data.api.PersonaRepairProposalDto
+import top.wkbin.zaomeng.data.api.PortraitCandidateDto
 import top.wkbin.zaomeng.data.api.StoryRecapDto
 import top.wkbin.zaomeng.data.api.UpdateSillyTavernCardMetadataRequest
 import okio.Path
@@ -29,6 +30,7 @@ import top.wkbin.zaomeng.platform.PlatformLog
 import top.wkbin.zaomeng.platform.dumpYaml
 import top.wkbin.zaomeng.platform.nowIsoString
 import top.wkbin.zaomeng.platform.parseYaml
+import top.wkbin.zaomeng.platform.randomUuid
 import top.wkbin.zaomeng.platform.SimpleLock
 
 class PersonaService(
@@ -90,6 +92,7 @@ class PersonaService(
         val runDir = storage.getRunDirectory(runId)
         val avatar = storage.avatarFile(runId, normalized)
         if (storage.isFile(avatar)) storage.deleteFile(avatar)
+        clearAvatarCandidates(runId, normalized)
         val payload = runDir / "payloads/distill_${PathSafety.sanitizePathComponent(normalized, "character")}.json"
         if (storage.isFile(payload)) storage.deleteFile(payload)
         storage.deleteRecursively(profileDir)
@@ -503,6 +506,7 @@ class PersonaService(
         storage.writeBytes(avatar, bytes)
         val version = "${storage.lastModifiedMillis(avatar)}-${storage.fileSize(avatar)}"
         updateAvatarVersion(runId, character, version)
+        clearAvatarCandidates(runId, character)
         return PersonaAvatarDto(character = character, avatarVersion = version)
     }
 
@@ -516,6 +520,57 @@ class PersonaService(
     /** 读取头像字节（供路由直接响应；头像文件统一为 PNG）。 */
     fun getAvatarBytes(runId: String, character: String): ByteArray =
         storage.readBytes(getAvatar(runId, character))
+
+    /** 按已保存的人物档案生成画面描述；用户可在界面上改写。 */
+    fun portraitPrompt(runId: String, character: String): String {
+        val review = getReview(runId, character)
+        return PortraitPrompts.build(character, review.fields)
+    }
+
+    /**
+     * 保存一批立绘候选。候选只用于挑选，不作为头像，直到 [selectPortraitCandidate] 采用。
+     * 每次保存前清掉旧批次，避免候选目录无限增长。
+     */
+    fun savePortraitCandidates(
+        runId: String,
+        character: String,
+        images: List<ByteArray>,
+    ): List<PortraitCandidateDto> {
+        if (!storage.runExists(runId)) throw NoSuchElementException("Run not found: $runId")
+        resolveProfile(runId, character)
+        require(images.isNotEmpty()) { "没有可保存的候选立绘。" }
+        require(images.all { it.isNotEmpty() && it.size <= MAX_AVATAR_BYTES && isSupportedImage(it) }) {
+            "候选立绘不是有效图片或超过 5 MB。"
+        }
+        val directory = storage.avatarCandidatesDirectory(runId, character)
+        if (storage.isDirectory(directory)) storage.deleteRecursively(directory)
+        storage.mkdirs(directory)
+        return images.map { bytes ->
+            val candidateId = "cand-" + randomUuid().replace("-", "").take(12)
+            storage.writeBytesAtomically(directory / "$candidateId.png", bytes)
+            PortraitCandidateDto(id = candidateId)
+        }
+    }
+
+    fun getPortraitCandidate(runId: String, character: String, candidateId: String): ByteArray {
+        val id = PathSafety.validateStorageId(candidateId.trim(), "candidate_id")
+        if (!storage.runExists(runId)) throw NoSuchElementException("Run not found: $runId")
+        resolveProfile(runId, character)
+        val file = storage.avatarCandidatesDirectory(runId, character) / "$id.png"
+        if (!storage.isFile(file)) throw NoSuchElementException("Candidate not found: $candidateId")
+        return storage.readBytes(file)
+    }
+
+    /** 采用某张候选作为头像，并清掉这一批候选。 */
+    fun selectPortraitCandidate(runId: String, character: String, candidateId: String): PersonaAvatarDto {
+        val bytes = getPortraitCandidate(runId, character, candidateId)
+        return saveAvatar(runId, character, bytes)
+    }
+
+    private fun clearAvatarCandidates(runId: String, character: String) {
+        val directory = storage.avatarCandidatesDirectory(runId, character)
+        if (storage.isDirectory(directory)) storage.deleteRecursively(directory)
+    }
 
     suspend fun suggestField(runId: String, character: String, field: String, currentFields: Map<String, String>): JsonObject {
         if (!storage.runExists(runId)) throw NoSuchElementException("Run not found: $runId")

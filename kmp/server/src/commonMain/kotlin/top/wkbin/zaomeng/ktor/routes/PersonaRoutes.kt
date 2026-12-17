@@ -20,6 +20,8 @@ import top.wkbin.zaomeng.ktor.services.PersonaService
 import top.wkbin.zaomeng.ktor.services.CardMetadataChangedException
 import top.wkbin.zaomeng.data.api.UpdateSillyTavernCardMetadataRequest
 import top.wkbin.zaomeng.data.api.GeneratePortraitRequest
+import top.wkbin.zaomeng.data.api.GeneratePortraitCandidatesRequest
+import top.wkbin.zaomeng.data.api.PortraitCandidatesDto
 import top.wkbin.zaomeng.data.api.ImageModelDto
 import top.wkbin.zaomeng.ktor.services.ImageGenerationException
 import top.wkbin.zaomeng.ktor.services.ImageGenerationService
@@ -93,9 +95,57 @@ fun Route.personaRoutes(service: PersonaService, images: ImageGenerationService)
             imageCall {
                 personaCall { runId, character ->
                     val request = call.receive<GeneratePortraitRequest>()
-                    val bytes = withContext(platformIoDispatcher) { images.generate(request.prompt) }
+                    val prompt = withContext(platformIoDispatcher) {
+                        request.prompt.trim().ifBlank { service.portraitPrompt(runId, character) }
+                    }
+                    val bytes = images.generate(prompt, request.size)
                     call.respond(service.saveAvatar(runId, character, bytes))
                 }
+            }
+        }
+        post("/avatar/candidates") {
+            imageCall {
+                personaCall { runId, character ->
+                    val request = call.receive<GeneratePortraitCandidatesRequest>()
+                    val prompt = withContext(platformIoDispatcher) {
+                        request.prompt.trim().ifBlank { service.portraitPrompt(runId, character) }
+                    }
+                    val batch = images.generateCandidates(prompt, request.size, request.count)
+                    val saved = withContext(platformIoDispatcher) {
+                        service.savePortraitCandidates(runId, character, batch.images)
+                    }
+                    call.respond(
+                        PortraitCandidatesDto(
+                            character = character,
+                            prompt = prompt,
+                            size = batch.size,
+                            candidates = saved,
+                            notice = if (batch.failedCount > 0) {
+                                "有 ${batch.failedCount} 张生成失败，已保留其余 ${batch.images.size} 张。"
+                            } else {
+                                ""
+                            },
+                        ),
+                    )
+                }
+            }
+        }
+        get("/avatar/candidates/{candidate_id}") {
+            personaCall { runId, character ->
+                val candidateId = call.parameters["candidate_id"].orEmpty()
+                val bytes = withContext(platformIoDispatcher) {
+                    service.getPortraitCandidate(runId, character, candidateId)
+                }
+                call.respondBytes(bytes, io.ktor.http.ContentType.Image.PNG)
+            }
+        }
+        post("/avatar/candidates/{candidate_id}/select") {
+            personaCall { runId, character ->
+                val candidateId = call.parameters["candidate_id"].orEmpty()
+                val result = withContext(platformIoDispatcher) {
+                    service.selectPortraitCandidate(runId, character, candidateId)
+                }
+                call.respond(result)
             }
         }
         get("/avatar") {

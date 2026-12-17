@@ -2,10 +2,41 @@ package top.wkbin.zaomeng.data.api
 
 import kotlinx.serialization.Serializable
 
-/** 为人物生成立绘：一句画面描述。 */
+/** 为人物生成立绘：画面描述与尺寸；留空时由服务端补默认值。 */
 @Serializable
 data class GeneratePortraitRequest(
     val prompt: String = "",
+    /** 图片尺寸，如 `768x1024`；留空使用默认尺寸 `1024x1024`。 */
+    val size: String = "",
+)
+
+/** 一次生成多张立绘候选，供用户挑选后再作为头像。 */
+@Serializable
+data class GeneratePortraitCandidatesRequest(
+    /** 留空时按人物档案自动拼画面描述。 */
+    val prompt: String = "",
+    /** 图片尺寸，留空使用默认尺寸 `1024x1024`。 */
+    val size: String = "",
+    /** 候选张数，1–4。 */
+    val count: Int = 3,
+)
+
+/** 一张尚未采用的立绘候选。 */
+@Serializable
+data class PortraitCandidateDto(
+    val id: String = "",
+)
+
+/** 立绘候选批次；候选图由 `/avatar/candidates/{candidate_id}` 单独读取。 */
+@Serializable
+data class PortraitCandidatesDto(
+    val character: String = "",
+    /** 实际使用的画面描述（留空时由服务端按人物档案自动生成）。 */
+    val prompt: String = "",
+    val size: String = "",
+    val candidates: List<PortraitCandidateDto> = emptyList(),
+    /** 部分候选失败时的说明；全部成功为空。 */
+    val notice: String = "",
 )
 
 /** 读写生图模型名（与对话模型分开存）。 */

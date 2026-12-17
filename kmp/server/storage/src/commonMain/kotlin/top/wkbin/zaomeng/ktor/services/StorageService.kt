@@ -836,6 +836,12 @@ class StorageService(
         return store.fileVersion(avatarFile(runId, character)).orEmpty()
     }
 
+    /** 立绘候选目录：runs/<run>/avatar-candidates/<角色名哈希>/。 */
+    fun avatarCandidatesDirectory(runId: String, character: String): Path {
+        val digest = character.encodeToByteArray().toByteString().sha256().hex()
+        return getRunDirectory(runId) / "avatar-candidates/$digest"
+    }
+
     // ------------------------------------------------------------------
     // 统一图像资产（章节插图 / 会话场景图 / 每轮配图）
     // ------------------------------------------------------------------

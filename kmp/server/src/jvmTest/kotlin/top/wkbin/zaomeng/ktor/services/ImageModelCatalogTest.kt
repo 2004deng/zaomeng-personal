@@ -7,6 +7,8 @@ import top.wkbin.zaomeng.data.api.ImageModelOptionDto
 import top.wkbin.zaomeng.platform.FileSecureKeyValueStore
 import java.net.InetSocketAddress
 import java.nio.file.Files
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -14,6 +16,68 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class ImageModelCatalogTest {
+
+    @Test
+    fun imageSizesAreNormalizedAndRejectedWithReadableErrors() {
+        assertEquals("1024x1024", ImageGenerationService.normalizeSize(""))
+        assertEquals("768x1024", ImageGenerationService.normalizeSize(" 768 X 1024 "))
+        val tooSmall = assertFailsWith<ImageGenerationException> {
+            ImageGenerationService.normalizeSize("100x100")
+        }
+        assertTrue(tooSmall.badRequest)
+        assertContains(tooSmall.message.orEmpty(), "512")
+        val tooWide = assertFailsWith<ImageGenerationException> {
+            ImageGenerationService.normalizeSize("4096x512")
+        }
+        assertTrue(tooWide.badRequest)
+        assertContains(tooWide.message.orEmpty(), "3 倍")
+    }
+
+    @Test
+    fun candidateGenerationKeepsSuccessfulImagesAndReportsFailures() = runBlocking<Unit> {
+        val root = Files.createTempDirectory("zaomeng-image-candidates").toFile().absolutePath.toPath()
+        val storage = StorageService(root)
+        val keys = ModelApiKeyService(FileSecureKeyValueStore(root / "test.properties"))
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 1, 2, 3, 4)
+        val base64 = Base64.getEncoder().encodeToString(png)
+        val attempts = AtomicInteger()
+        val requests = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/images/generations") { exchange ->
+            exchange.use {
+                requests.add(it.requestBody.readBytes().decodeToString())
+                val attempt = attempts.incrementAndGet()
+                val response = if (attempt == 1) {
+                    """{"error":{"message":"临时失败"}}"""
+                } else {
+                    """{"data":[{"b64_json":"$base64"}]}"""
+                }.encodeToByteArray()
+                it.responseHeaders.add("Content-Type", "application/json")
+                it.sendResponseHeaders(if (attempt == 1) 500 else 200, response.size.toLong())
+                it.responseBody.write(response)
+            }
+        }
+        server.start()
+        val baseUrl = "http://127.0.0.1:${server.address.port}/v1"
+        try {
+            SettingsManagementService(storage, keys).saveModelSettings(
+                "openai-compatible", "sensenova-6.5-pro", baseUrl, "test-key",
+            )
+            val images = ImageGenerationService(storage, apiKey = { "test-key" })
+            images.saveImageModel("sensenova-u1.6-lite")
+            val batch = images.generateCandidates("一只海獭", "768x1024", 3)
+            assertEquals(2, batch.images.size)
+            assertEquals(1, batch.failedCount)
+            assertEquals("768x1024", batch.size)
+            assertEquals(3, attempts.get())
+            assertTrue(batch.images.all { it.contentEquals(png) })
+            assertContains(batch.firstFailure?.message.orEmpty(), "临时失败")
+            assertTrue(requests.all { it.contains("\"size\":\"768x1024\"") })
+            assertTrue(requests.all { it.contains("\"watermark\":false") })
+        } finally {
+            server.stop(0)
+        }
+    }
 
     @Test
     fun senseNovaRecommendationStartsWithTheNewestModel() {

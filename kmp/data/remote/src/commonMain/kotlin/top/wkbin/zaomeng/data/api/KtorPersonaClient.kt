@@ -51,11 +51,52 @@ class KtorPersonaClient(
     }.body()
 
     /** 用生图模型生成人物立绘，直接写进现有头像存储。 */
-    suspend fun generateAvatar(runId: String, character: String, prompt: String): PersonaAvatarDto = request { endpoint ->
+    suspend fun generateAvatar(
+        runId: String,
+        character: String,
+        prompt: String,
+        size: String = "",
+    ): PersonaAvatarDto = request { endpoint ->
         http.client.post(url(endpoint, runId, character) + "/avatar/generate") {
             contentType(ContentType.Application.Json)
-            setBody(GeneratePortraitRequest(prompt))
+            setBody(GeneratePortraitRequest(prompt, size))
         }
+    }.body()
+
+    /** 一次生成多张立绘候选，供用户挑选后再采用。 */
+    suspend fun generateAvatarCandidates(
+        runId: String,
+        character: String,
+        prompt: String,
+        size: String,
+        count: Int,
+    ): PortraitCandidatesDto = request { endpoint ->
+        http.client.post(url(endpoint, runId, character) + "/avatar/candidates") {
+            contentType(ContentType.Application.Json)
+            setBody(GeneratePortraitCandidatesRequest(prompt = prompt, size = size, count = count))
+        }
+    }.body()
+
+    suspend fun getAvatarCandidate(runId: String, character: String, candidateId: String): ByteArray? {
+        val response = http.client.get(
+            "${url(endpointProvider.requireKtorEndpoint(), runId, character)}/avatar/candidates/" +
+                candidateId.encodeURLPathPart(),
+        )
+        if (response.status.value == 404) return null
+        if (response.status.value !in 200..299) {
+            throw IllegalStateException(response.userFacingError())
+        }
+        return response.body()
+    }
+
+    suspend fun selectAvatarCandidate(
+        runId: String,
+        character: String,
+        candidateId: String,
+    ): PersonaAvatarDto = request { endpoint ->
+        http.client.post(
+            url(endpoint, runId, character) + "/avatar/candidates/" + candidateId.encodeURLPathPart() + "/select",
+        )
     }.body()
 
     /** 拉取服务商的模型列表，供界面挑选生图模型。 */

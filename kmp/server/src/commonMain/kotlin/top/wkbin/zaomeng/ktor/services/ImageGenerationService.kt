@@ -13,6 +13,9 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -29,6 +32,14 @@ import top.wkbin.zaomeng.platform.platformIoDispatcher
 
 /** 生图结果：base64 或可下载 URL，二者取其一。 */
 internal data class GeneratedImage(val bytes: ByteArray)
+
+/** 一次生成多张候选的结果；失败的张数用于提示，但至少有一张成功。 */
+internal data class GeneratedImageBatch(
+    val images: List<ByteArray>,
+    val failedCount: Int,
+    val firstFailure: ImageGenerationException?,
+    val size: String,
+)
 
 /**
  * 生图相关的失败。
@@ -156,9 +167,49 @@ class ImageGenerationService(
     suspend fun generate(prompt: String, size: String = "1024x1024"): ByteArray =
         guard("生成图片") { requestImage(prompt, size) }
 
+    /**
+     * 一次生成多张候选图（用于立绘挑选）。
+     *
+     * 任意一张失败不连累其它张：只要有成功的就返回成功的图，并在 [GeneratedImageBatch] 里
+     * 带上失败张数；全部失败时抛出第一张的失败原因，交给路由映射成 400/502。
+     */
+    internal suspend fun generateCandidates(prompt: String, size: String, count: Int): GeneratedImageBatch {
+        if (count !in 1..MAX_CANDIDATE_COUNT) {
+            throw ImageGenerationException("候选张数需在 1–$MAX_CANDIDATE_COUNT 之间。", badRequest = true)
+        }
+        val normalizedSize = normalizeSize(size)
+        val trimmed = prompt.trim()
+        if (trimmed.isEmpty()) throw ImageGenerationException("请先写下画面描述。", badRequest = true)
+        val results = coroutineScope {
+            List(count) {
+                async {
+                    try {
+                        Result.success(generate(trimmed, normalizedSize))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: ImageGenerationException) {
+                        Result.failure(error)
+                    }
+                }
+            }.awaitAll()
+        }
+        val images = results.mapNotNull { it.getOrNull() }
+        val failures = results.mapNotNull { it.exceptionOrNull() as? ImageGenerationException }
+        if (images.isEmpty()) {
+            throw failures.firstOrNull() ?: ImageGenerationException("生图失败（$count 张都没有成功）。")
+        }
+        return GeneratedImageBatch(
+            images = images,
+            failedCount = results.size - images.size,
+            firstFailure = failures.firstOrNull(),
+            size = normalizedSize,
+        )
+    }
+
     private suspend fun requestImage(prompt: String, size: String): ByteArray = withContext(platformIoDispatcher) {
         val trimmed = prompt.trim()
         if (trimmed.isEmpty()) throw ImageGenerationException("请先写下画面描述。", badRequest = true)
+        val normalizedSize = normalizeSize(size)
         val settings = storage.readModelSettings()
             ?: throw ImageGenerationException("请先配置模型接口地址。", badRequest = true)
         val model = imageModel().ifBlank {
@@ -175,7 +226,7 @@ class ImageGenerationService(
             setBody(buildString {
                 append("{\"model\":\"").append(escape(model))
                 append("\",\"prompt\":\"").append(escape(trimmed))
-                append("\",\"n\":1,\"size\":\"").append(escape(size))
+                append("\",\"n\":1,\"size\":\"").append(escape(normalizedSize))
                 append("\",\"response_format\":\"b64_json\",\"watermark\":false}")
             })
         }
@@ -208,11 +259,43 @@ class ImageGenerationService(
         val url: String? = null,
     )
 
-    private companion object {
-        const val TAG = "ZaomengImage"
-        const val IMAGE_REQUEST_TIMEOUT_MILLIS = 180_000L
-        val IMAGE_MODEL_FILE = "settings/image-model.txt".toPath()
-        val whitespace = Regex("\\s+")
+    companion object {
+        private const val TAG = "ZaomengImage"
+        private const val IMAGE_REQUEST_TIMEOUT_MILLIS = 180_000L
+        private val IMAGE_MODEL_FILE = "settings/image-model.txt".toPath()
+        private val whitespace = Regex("\\s+")
+        const val MAX_CANDIDATE_COUNT = 4
+        const val DEFAULT_SIZE = "1024x1024"
+        private val SIZE_PATTERN = Regex("^(\\d+)\\s*[xX×]\\s*(\\d+)$")
+
+        /**
+         * 校验并规整图片尺寸：商汤日日新支持 512–4096、32 的倍数，最长边不超过最短边的 3 倍。
+         * 留空时返回默认 1024x1024。
+         */
+        fun normalizeSize(size: String): String {
+            val raw = size.trim()
+            if (raw.isEmpty()) return DEFAULT_SIZE
+            val match = SIZE_PATTERN.matchEntire(raw)
+                ?: throw ImageGenerationException(
+                    "图片尺寸格式应为 宽x高，例如 1024x1024。",
+                    badRequest = true,
+                )
+            val width = match.groupValues[1].toIntOrNull()
+            val height = match.groupValues[2].toIntOrNull()
+            if (width == null || height == null ||
+                width !in 512..4096 || height !in 512..4096 ||
+                width % 32 != 0 || height % 32 != 0
+            ) {
+                throw ImageGenerationException(
+                    "图片宽高需为 512–4096 之间的 32 的倍数，例如 1024x1024。",
+                    badRequest = true,
+                )
+            }
+            if (maxOf(width, height) > minOf(width, height) * 3) {
+                throw ImageGenerationException("图片最长边不能超过最短边的 3 倍。", badRequest = true)
+            }
+            return "${width}x${height}"
+        }
 
         fun escape(value: String): String = buildString {
             value.forEach { c ->

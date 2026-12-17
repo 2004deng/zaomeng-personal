@@ -754,10 +754,15 @@ Android 客户端在请求前按会话保存已尝试发送的输入、原请求
 | POST | `/evolve/apply` | `ApplyPersonaEvolutionRequest` | `200 PersonaReview` |
 | POST | `/avatar` | `multipart/form-data`，文件 part 名为 `file` | `200 {"character":"...","avatar_version":"..."}` |
 | GET | `/avatar` | 无 | `200 image/png` |
-| POST | `/avatar/generate` | `{"prompt":"画面描述"}` | `200 {"character":"...","avatar_version":"..."}`；用生图模型生成后直接写回头像。缺模型名、地址或密钥为 `400`，上游拒绝为 `502` |
+| POST | `/avatar/generate` | `{"prompt":"","size":""}` | `200 {"character":"...","avatar_version":"..."}`；用生图模型生成后直接写回头像。`prompt` 留空按人物档案自动拼画面描述，`size` 留空为 `1024x1024`。缺模型名、地址、密钥或尺寸非法为 `400`，上游拒绝为 `502` |
+| POST | `/avatar/candidates` | `{"prompt":"","size":"","count":3}` | `200 PortraitCandidates`（含 `character`、实际 `prompt`、`size`、`candidates:[{id}]`、`notice`）；一次生成 `1–4` 张候选，不修改现有头像；部分失败时保留成功张数并在 `notice` 说明，全部失败按生图错误返回 `400`/`502` |
+| GET | `/avatar/candidates/{candidate_id}` | 无 | `200 image/png`；候选不存在为 `404` |
+| POST | `/avatar/candidates/{candidate_id}/select` | 无 | `200 {"character":"...","avatar_version":"..."}`；采用该候选为头像并清掉这一批候选。候选不存在为 `404` |
 | GET | `/sillytavern-card` | 无 | `200` Character Card JSON 附件，V3 来源导出 V3，其余导出 V2；人物不存在为 `404` |
 
 角色卡导出读取当前已保存的人物档案。对于 SillyTavern 导入的人物，会保留原卡首句、备用开场和卡内世界书。JSON 文件不含头像和会话记录。
+
+立绘候选保存在应用私有目录 `runs/<run>/avatar-candidates/<角色名哈希>/`，生成新一批、采用候选、上传头像或删除人物时清理。所有生图尺寸须在 512–4096 之间、为 32 的倍数，且最长边不超过最短边的 3 倍，例如 `768x1024`；非法尺寸返回 `400`。`prompt` 留空时由服务端按已保存人物档案的 `core_identity`、性别/年龄、`appearance_feature`、`temperament_type` 与 `habit_action` 自动拼画面描述，界面可改写后重新生成。
 
 造梦客户端也可生成带头像的 PNG 角色卡。客户端读取同一个 JSON 接口和头像接口，移除已有角色数据后，将 V2 写入 `chara` 文本块，V3 写入 `ccv3` 文本块。PNG 须符合重新导入的尺寸和大小限制，最终文件最多 5 MiB，内嵌 JSON 最多 1 MiB。
 

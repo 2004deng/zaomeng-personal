@@ -1,8 +1,11 @@
 package top.wkbin.zaomeng.feature.persona
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -16,19 +19,25 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -62,6 +71,8 @@ import io.github.suqi8.coui.kmp.icon.extended.Refresh
 import io.github.suqi8.coui.kmp.icon.extended.VolumeOff
 import io.github.suqi8.coui.kmp.icon.extended.VolumeUp
 import io.github.suqi8.coui.kmp.theme.COUITheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import top.wkbin.zaomeng.data.api.PersonaIssueDto
 import top.wkbin.zaomeng.data.api.PersonaQualityReportDto
 import top.wkbin.zaomeng.data.api.PersonaRepairChangeDto
@@ -74,6 +85,7 @@ import top.wkbin.zaomeng.ui.coui.CouiPageScaffold
 import top.wkbin.zaomeng.ui.coui.CouiTopBarStyle
 import top.wkbin.zaomeng.ui.coui.isWideWindow
 import top.wkbin.zaomeng.ui.coui.CouiTextField
+import top.wkbin.zaomeng.ui.graphics.decodeImageBitmap
 
 @Composable
 fun PersonaScreen(
@@ -110,7 +122,10 @@ fun PersonaScreen(
         onApplyRepair = viewModel::applyRepairChange,
         onApplyAllRepairs = viewModel::applyAllRepairChanges,
         onRequestEvolution = { viewModel.requestEvolutionProposal() },
-        onGeneratePortrait = viewModel::generatePortrait,
+        onOpenPortrait = viewModel::openPortraitDialog,
+        onDismissPortrait = viewModel::dismissPortraitDialog,
+        onGeneratePortrait = viewModel::generatePortraitCandidates,
+        onSelectPortraitCandidate = viewModel::selectPortraitCandidate,
         onLoadImageModels = viewModel::loadImageModels,
         onSave = viewModel::save,
         snackbarHostState = snackbarHostState,
@@ -139,7 +154,10 @@ fun PersonaContent(
     onApplyRepair: (PersonaRepairChangeDto) -> Unit,
     onApplyAllRepairs: () -> Unit,
     onRequestEvolution: () -> Unit,
-    onGeneratePortrait: (prompt: String, model: String) -> Unit,
+    onOpenPortrait: () -> Unit,
+    onDismissPortrait: () -> Unit,
+    onGeneratePortrait: (prompt: String, model: String, size: String, count: Int) -> Unit,
+    onSelectPortraitCandidate: (candidateId: String) -> Unit,
     onLoadImageModels: () -> Unit,
     onSave: () -> Unit,
     snackbarHostState: SnackbarHostState,
@@ -151,7 +169,6 @@ fun PersonaContent(
         }
     }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
-    var showPortraitDialog by rememberSaveable { mutableStateOf(false) }
     val tts = rememberPlatformTts()
 
     CouiPageScaffold(
@@ -181,7 +198,7 @@ fun PersonaContent(
             }
             TextButton(
                 text = "立绘",
-                onClick = { showPortraitDialog = true },
+                onClick = onOpenPortrait,
                 enabled = state.hasLoaded && !state.isBusy && !state.generatingPortrait,
                 minWidth = 0.dp,
             )
@@ -207,15 +224,13 @@ fun PersonaContent(
         },
     ) { scope ->
         val contentModifier = Modifier.fillMaxSize().padding(scope.contentPadding)
-        if (showPortraitDialog) {
+        if (state.showPortraitDialog) {
             PortraitGenerateDialog(
                 state = state,
                 onLoadModels = onLoadImageModels,
-                onDismiss = { showPortraitDialog = false },
-                onConfirm = { prompt, model ->
-                    showPortraitDialog = false
-                    onGeneratePortrait(prompt, model)
-                },
+                onDismiss = onDismissPortrait,
+                onConfirm = onGeneratePortrait,
+                onSelectCandidate = onSelectPortraitCandidate,
             )
         }
         if (confirmDelete) {
@@ -1109,16 +1124,27 @@ private fun VoicePreviewCard(
     }
 }
 
-/** 生成立绘：一句画面描述 + 生图模型（首次填写，之后沿用）。 */
+private val PORTRAIT_SIZE_PRESETS = listOf(
+    "1024x1024" to "方形",
+    "768x1024" to "竖版",
+    "1024x1536" to "长竖版",
+    "1536x1024" to "横版",
+)
+
+/** 生成立绘候选：画面描述可留空自动按人物档案生成，生成后点选一张再作为头像。 */
 @Composable
 private fun PortraitGenerateDialog(
     state: PersonaUiState,
     onLoadModels: () -> Unit,
     onDismiss: () -> Unit,
-    onConfirm: (prompt: String, model: String) -> Unit,
+    onConfirm: (prompt: String, model: String, size: String, count: Int) -> Unit,
+    onSelectCandidate: (String) -> Unit,
 ) {
     var prompt by rememberSaveable { mutableStateOf("") }
     var model by rememberSaveable { mutableStateOf(state.imageModel) }
+    var size by rememberSaveable { mutableStateOf("1024x1024") }
+    var count by rememberSaveable { mutableStateOf(3) }
+    val busy = state.generatingPortrait || state.selectingPortraitCandidateId.isNotBlank()
     // 拉回推荐后模型框还空着就先用第一个，省得再点一次。
     LaunchedEffect(state.imageModelOptions) {
         if (model.isBlank() && state.imageModelOptions.isNotEmpty()) {
@@ -1126,20 +1152,32 @@ private fun PortraitGenerateDialog(
         }
     }
     CouiAlertDialog(
-        onDismissRequest = { if (!state.generatingPortrait) onDismiss() },
+        onDismissRequest = { if (!busy) onDismiss() },
         title = "生成人物立绘",
-        confirmText = if (state.generatingPortrait) "生成中" else "生成",
-        onConfirm = { onConfirm(prompt, model) },
-        confirmEnabled = !state.generatingPortrait && prompt.isNotBlank(),
+        confirmText = when {
+            state.generatingPortrait -> "生成中"
+            state.selectingPortraitCandidateId.isNotBlank() -> "采用中"
+            state.portraitCandidates.isNotEmpty() -> "重新生成"
+            else -> "生成候选"
+        },
+        onConfirm = { onConfirm(prompt, model, size, count) },
+        confirmEnabled = !busy && count in 1..4,
         dismissText = "取消",
-        onDismiss = { if (!state.generatingPortrait) onDismiss() },
+        onDismiss = { if (!busy) onDismiss() },
         body = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // 内容多（尺寸、张数、候选图），整块可滚动，键盘弹出时也不会把候选裁掉。
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 CouiTextField(
                     value = prompt,
                     onValueChange = { prompt = it },
-                    label = "画面描述",
-                    enabled = !state.generatingPortrait,
+                    label = "画面描述（留空按人物档案生成）",
+                    enabled = !busy,
                     singleLine = false,
                     maxLines = 4,
                 )
@@ -1147,17 +1185,57 @@ private fun PortraitGenerateDialog(
                     value = model,
                     onValueChange = { model = it },
                     label = "生图模型",
-                    enabled = !state.generatingPortrait,
+                    enabled = !busy,
                     singleLine = true,
                 )
                 TextButton(
                     text = if (state.loadingImageModels) "拉取中…" else "拉取模型列表",
                     onClick = onLoadModels,
-                    enabled = !state.loadingImageModels && !state.generatingPortrait,
+                    enabled = !state.loadingImageModels && !busy,
                     minWidth = 0.dp,
                 )
-                // 报错紧跟在按钮下面：候选列表在下面滚动，放它后面会被弹窗裁掉。
-                // 长按可以复制，方便把原因发回来。
+                CouiTextField(
+                    value = size,
+                    onValueChange = { size = it },
+                    label = "图片尺寸（宽x高）",
+                    enabled = !busy,
+                    singleLine = true,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    PORTRAIT_SIZE_PRESETS.forEach { (value, label) ->
+                        TextButton(
+                            text = if (size.trim() == value) "✓ $label" else label,
+                            onClick = { size = value },
+                            enabled = !busy,
+                            minWidth = 0.dp,
+                            textStyle = COUITheme.textStyles.bodyXS,
+                        )
+                    }
+                }
+                Text(
+                    "宽高为 512–4096 之间 32 的倍数，最长边不超过最短边的 3 倍。",
+                    style = COUITheme.textStyles.bodyXS,
+                    color = COUITheme.colorScheme.labelSecondary,
+                )
+                Text("候选张数", style = COUITheme.textStyles.bodyXS, color = COUITheme.colorScheme.labelSecondary)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    (1..4).forEach { option ->
+                        TextButton(
+                            text = if (count == option) "✓ $option 张" else "$option 张",
+                            onClick = { count = option },
+                            enabled = !busy,
+                            minWidth = 0.dp,
+                            textStyle = COUITheme.textStyles.bodyXS,
+                        )
+                    }
+                }
+                // 报错紧跟在按钮下面，长按可以复制，方便把原因发回来。
                 if (state.portraitError.isNotBlank()) {
                     SelectionContainer {
                         Text(
@@ -1168,13 +1246,8 @@ private fun PortraitGenerateDialog(
                     }
                 }
                 if (state.imageModelOptions.isNotEmpty() || state.imageModelNotice.isNotBlank()) {
-                    // 候选可能很多，键盘弹出后空间更小：限制高度并允许滚动，
-                    // 否则弹窗会把后面的候选直接裁掉。
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 232.dp)
-                            .verticalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         if (state.imageModelNotice.isNotBlank()) {
@@ -1188,7 +1261,7 @@ private fun PortraitGenerateDialog(
                             TextButton(
                                 text = candidate.label.ifBlank { candidate.id },
                                 onClick = { model = candidate.id },
-                                enabled = !state.generatingPortrait,
+                                enabled = !busy,
                                 minWidth = 0.dp,
                                 textStyle = COUITheme.textStyles.bodyXS,
                             )
@@ -1204,12 +1277,82 @@ private fun PortraitGenerateDialog(
                 }
                 if (state.generatingPortrait) {
                     Text(
-                        "正在生成，通常需要几秒到一分钟。",
+                        "正在生成 $count 张候选，通常需要几秒到一分钟。",
                         style = COUITheme.textStyles.bodyXS,
                         color = COUITheme.colorScheme.labelSecondary,
                     )
                 }
+                if (state.portraitCandidates.isNotEmpty()) {
+                    if (state.portraitPromptUsed.isNotBlank()) {
+                        Text(
+                            "本次使用的描述：${state.portraitPromptUsed}",
+                            style = COUITheme.textStyles.bodyXS,
+                            color = COUITheme.colorScheme.labelSecondary,
+                        )
+                    }
+                    Text("点选一张作为立绘：")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        state.portraitCandidates.forEach { candidate ->
+                            PortraitCandidatePreview(
+                                candidate = candidate,
+                                selecting = state.selectingPortraitCandidateId == candidate.id,
+                                enabled = !busy,
+                                onSelect = onSelectCandidate,
+                            )
+                        }
+                    }
+                }
             }
         },
     )
+}
+
+@Composable
+private fun PortraitCandidatePreview(
+    candidate: PortraitCandidate,
+    selecting: Boolean,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    val bitmap by produceState<ImageBitmap?>(null, candidate.bytes) {
+        value = withContext(Dispatchers.Default) { decodeImageBitmap(candidate.bytes) }
+    }
+    Column(
+        modifier = Modifier.width(124.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(150.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(COUITheme.colorScheme.backgroundWithCard),
+            contentAlignment = Alignment.Center,
+        ) {
+            val image = bitmap
+            if (image != null) {
+                Image(
+                    bitmap = image,
+                    contentDescription = "候选立绘",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit,
+                )
+            } else {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            }
+        }
+        TextButton(
+            text = if (selecting) "采用中…" else "选为立绘",
+            onClick = { onSelect(candidate.id) },
+            enabled = enabled,
+            minWidth = 0.dp,
+            textStyle = COUITheme.textStyles.bodyXS,
+        )
+    }
 }
