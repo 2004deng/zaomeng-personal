@@ -4,13 +4,14 @@
 
 ## 一句话现状
 
-生图链路已经打通到「能发请求、能看懂报错」：模型列表、超时、错误文案都修完了；
-但**还没有人确认过成功出图**——用户装了 `.53` 后没回报结果，这是下一步第一件事。
+生图已接进章节与对话并通过 CI 发包（`.54`）。仍待办的是下方「已知缺口」里尚未做的项，
+以及真机确认一次成功出图 / 各策略实际效果。
 
 ## 最近发布
 
 | 版本 | versionCode | commit | 内容 |
 |---|---|---|---|
+| 2.1.21-personal.54 | 225 | `cddf143` | 生图接进章节与对话（场景图 / 每轮图 / 配图策略 / 章节配图） |
 | 2.1.21-personal.53 | 224 | `7919408` | 内容安全审核从普通错误里分出来 |
 | 2.1.21-personal.52 | 223 | `d862610` | 生图 180 秒超时，不再被 OkHttp 10 秒打断 |
 | 2.1.21-personal.51 | 222 | `93d2027` | 失败原因不再被通用 500 吞掉；补 u1.6-lite |
@@ -86,6 +87,9 @@ CI 每次 push 自动出包：`versionCode = 171 + 运行号`，`versionName = 2
 - 设置页新增「配图设置」；聊天工具面板新增会话级策略覆盖与手动生成场景图。
 - 生图请求补上 `watermark:false`。
 - 回归测试：`ImageAssetServiceTest`；`:ciJvmTest` 与 `:app:androidApp:assembleDebug` 已通过。
+- 已发布 `v2.1.21-personal.54`（versionCode 225，commit `cddf143`）；
+  本机 APK 在 `kmp/app/androidApp/build/outputs/ci-release/2.1.21-personal.54/androidApp-release.apk`，
+  SHA-256 `e147441b17e4c314fc6302829ab883a5c557d497ca18c47580a738281f81663a`，签名与版本已校验。
 
 ## 已知缺口（按性价比排序）
 
