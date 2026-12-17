@@ -15,6 +15,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import okio.ByteString.Companion.decodeBase64
 import okio.Path.Companion.toPath
 import top.wkbin.zaomeng.data.api.ImageModelsDto
@@ -23,6 +26,14 @@ import top.wkbin.zaomeng.platform.platformIoDispatcher
 
 /** 生图结果：base64 或可下载 URL，二者取其一。 */
 internal data class GeneratedImage(val bytes: ByteArray)
+
+/**
+ * 生图相关的失败。
+ *
+ * [badRequest] 为 true 表示还没发出去（缺模型名、缺地址、缺 Key），由路由映射成 400；
+ * 其余是上游拒绝或返回不可用，映射成 502。文案直接给用户看，不要塞 JSON。
+ */
+class ImageGenerationException(message: String, val badRequest: Boolean = false) : RuntimeException(message)
 
 /**
  * 调用 OpenAI 兼容的 `images/generations`（商汤日日新走 token.sensenova.cn 的这一支）。
@@ -53,12 +64,13 @@ class ImageGenerationService(
      * 也可能一个生图模型都没有。接口失败时仍返回内置推荐，界面不至于空白。
      */
     suspend fun listModels(): ImageModelsDto = withContext(platformIoDispatcher) {
-        val settings = storage.readModelSettings() ?: throw IllegalStateException("请先配置模型接口地址。")
+        val settings = storage.readModelSettings()
+            ?: throw ImageGenerationException("请先配置模型接口地址。", badRequest = true)
         val activeProfile = settings.profiles.firstOrNull { it.profileId == settings.activeProfileId }
             ?: settings.profiles.firstOrNull()
         val baseUrl = activeProfile?.baseUrl?.trim()?.trimEnd('/').orEmpty()
-        require(baseUrl.isNotEmpty()) { "缺少模型接口地址。" }
-        val key = apiKey() ?: throw IllegalStateException("缺少 API Key。")
+        if (baseUrl.isEmpty()) throw ImageGenerationException("缺少模型接口地址。", badRequest = true)
+        val key = apiKey() ?: throw ImageGenerationException("缺少 API Key。", badRequest = true)
         val recommended = ImageModelCatalog.recommendedFor(baseUrl)
         val discovered = try {
             fetchModelIds(baseUrl, key)
@@ -84,7 +96,7 @@ class ImageGenerationService(
             header(HttpHeaders.Authorization, "Bearer " + key)
         }
         if (!response.status.isSuccess()) {
-            throw IllegalStateException("拉取模型失败：HTTP " + response.status.value + " " + response.bodyAsText().take(200))
+            throw ImageGenerationException("拉取模型失败：" + describeFailure(response.status.value, response.bodyAsText()))
         }
         return json.decodeFromString<ModelListResponse>(response.bodyAsText())
             .data.map { it.id.trim() }
@@ -95,14 +107,17 @@ class ImageGenerationService(
 
     suspend fun generate(prompt: String, size: String = "1024x1024"): ByteArray = withContext(platformIoDispatcher) {
         val trimmed = prompt.trim()
-        require(trimmed.isNotEmpty()) { "请先写下画面描述。" }
-        val settings = storage.readModelSettings() ?: throw IllegalStateException("请先配置模型接口地址。")
-        val model = imageModel().ifBlank { throw IllegalStateException("请先在模型设置里填写生图模型名。") }
+        if (trimmed.isEmpty()) throw ImageGenerationException("请先写下画面描述。", badRequest = true)
+        val settings = storage.readModelSettings()
+            ?: throw ImageGenerationException("请先配置模型接口地址。", badRequest = true)
+        val model = imageModel().ifBlank {
+            throw ImageGenerationException("请先在模型设置里填写生图模型名。", badRequest = true)
+        }
         val activeProfile = settings.profiles.firstOrNull { it.profileId == settings.activeProfileId }
             ?: settings.profiles.firstOrNull()
         val baseUrl = activeProfile?.baseUrl?.trim()?.trimEnd('/').orEmpty()
-        require(baseUrl.isNotEmpty()) { "缺少模型接口地址。" }
-        val key = apiKey() ?: throw IllegalStateException("缺少 API Key。")
+        if (baseUrl.isEmpty()) throw ImageGenerationException("缺少模型接口地址。", badRequest = true)
+        val key = apiKey() ?: throw ImageGenerationException("缺少 API Key。", badRequest = true)
         val response = httpClient.post(baseUrl + "/images/generations") {
             header(HttpHeaders.Authorization, "Bearer " + key)
             contentType(ContentType.Application.Json)
@@ -114,14 +129,16 @@ class ImageGenerationService(
             })
         }
         if (!response.status.isSuccess()) {
-            throw IllegalStateException("生图失败：HTTP " + response.status.value + " " + response.bodyAsText().take(200))
+            throw ImageGenerationException("生图失败：" + describeFailure(response.status.value, response.bodyAsText()))
         }
         val payload = json.decodeFromString<ImageResponse>(response.bodyAsText())
-        val first = payload.data.firstOrNull() ?: throw IllegalStateException("生图接口没有返回图片。")
+        val first = payload.data.firstOrNull() ?: throw ImageGenerationException("生图接口没有返回图片。")
         first.b64Json?.let { return@withContext decodeBase64(it) }
-        val url = first.url?.takeIf { it.isNotBlank() } ?: throw IllegalStateException("生图接口没有返回图片。")
+        val url = first.url?.takeIf { it.isNotBlank() } ?: throw ImageGenerationException("生图接口没有返回图片。")
         val download = httpClient.get(url)
-        if (!download.status.isSuccess()) throw IllegalStateException("图片下载失败：HTTP " + download.status.value)
+        if (!download.status.isSuccess()) {
+            throw ImageGenerationException("图片下载失败：" + describeFailure(download.status.value, download.bodyAsText()))
+        }
         download.body<ByteArray>()
     }
 
@@ -142,6 +159,7 @@ class ImageGenerationService(
 
     private companion object {
         val IMAGE_MODEL_FILE = "settings/image-model.txt".toPath()
+        val whitespace = Regex("\\s+")
 
         fun escape(value: String): String = buildString {
             value.forEach { c ->
@@ -157,6 +175,26 @@ class ImageGenerationService(
         }
 
         fun decodeBase64(value: String): ByteArray = value.decodeBase64()?.toByteArray()
-            ?: throw IllegalStateException("生图接口返回的 base64 无法解析。")
+            ?: throw ImageGenerationException("生图接口返回的 base64 无法解析。")
+
+        /**
+         * 把上游错误压成一句能读的话。
+         *
+         * OpenAI 兼容接口一般回 `{"error":{"message":"..."}}`，取那句就够；取不到就把原始
+         * 响应压成单行并截到 400 字符——够看清楚原因，又不会把整段 JSON 糊到界面上。
+         */
+        fun describeFailure(status: Int, body: String): String {
+            val fromJson = runCatching {
+                val element = Json.parseToJsonElement(body) as? JsonObject ?: return@runCatching null
+                listOf(
+                    (element["error"] as? JsonObject)?.get("message"),
+                    element["error"],
+                    element["message"],
+                    element["detail"],
+                ).firstNotNullOfOrNull { (it as? JsonPrimitive)?.contentOrNull }
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+            val detail = (fromJson ?: body).replace(whitespace, " ").trim()
+            return "HTTP $status" + if (detail.isEmpty()) "" else " · " + detail.take(400)
+        }
     }
 }

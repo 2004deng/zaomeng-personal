@@ -8,7 +8,9 @@ import top.wkbin.zaomeng.platform.FileSecureKeyValueStore
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class ImageModelCatalogTest {
@@ -76,6 +78,38 @@ class ImageModelCatalogTest {
             assertEquals(listOf("dall-e-3", "sensenova-u1.5-lite"), result.models)
             assertTrue(result.recommended.isEmpty())
             assertEquals("", result.notice)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun generationFailureKeepsTheUpstreamReasonReadable() = runBlocking<Unit> {
+        val root = Files.createTempDirectory("zaomeng-image-generate").toFile().absolutePath.toPath()
+        val storage = StorageService(root)
+        val keys = ModelApiKeyService(FileSecureKeyValueStore(root / "test.properties"))
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/images/generations") { exchange ->
+            exchange.use {
+                val response = """{"error":{"message":"model sensenova-u1.5-lite not supported"}}"""
+                    .encodeToByteArray()
+                it.responseHeaders.add("Content-Type", "application/json")
+                it.sendResponseHeaders(400, response.size.toLong())
+                it.responseBody.write(response)
+            }
+        }
+        server.start()
+        val baseUrl = "http://127.0.0.1:${server.address.port}/v1"
+        try {
+            SettingsManagementService(storage, keys).saveModelSettings(
+                "openai-compatible", "sensenova-6.5-pro", baseUrl, "test-key",
+            )
+            val images = ImageGenerationService(storage, apiKey = { "test-key" })
+            images.saveImageModel("sensenova-u1.5-lite")
+            val error = assertFailsWith<ImageGenerationException> { images.generate("一只海獭") }
+            assertEquals(false, error.badRequest)
+            assertContains(error.message.orEmpty(), "HTTP 400")
+            assertContains(error.message.orEmpty(), "not supported")
         } finally {
             server.stop(0)
         }

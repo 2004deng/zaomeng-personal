@@ -749,7 +749,7 @@ Android 客户端在请求前按会话保存已尝试发送的输入、原请求
 | POST | `/evolve/apply` | `ApplyPersonaEvolutionRequest` | `200 PersonaReview` |
 | POST | `/avatar` | `multipart/form-data`，文件 part 名为 `file` | `200 {"character":"...","avatar_version":"..."}` |
 | GET | `/avatar` | 无 | `200 image/png` |
-| POST | `/avatar/generate` | `{"prompt":"画面描述"}` | `200 {"character":"...","avatar_version":"..."}`；用生图模型生成后直接写回头像 |
+| POST | `/avatar/generate` | `{"prompt":"画面描述"}` | `200 {"character":"...","avatar_version":"..."}`；用生图模型生成后直接写回头像。缺模型名、地址或密钥为 `400`，上游拒绝为 `502` |
 | GET | `/sillytavern-card` | 无 | `200` Character Card JSON 附件，V3 来源导出 V3，其余导出 V2；人物不存在为 `404` |
 
 角色卡导出读取当前已保存的人物档案。对于 SillyTavern 导入的人物，会保留原卡首句、备用开场和卡内世界书。JSON 文件不含头像和会话记录。
@@ -911,6 +911,8 @@ GET 可传 `session_id` 应用当前分支的事实纠错与来源可见性，�
 生图模型与对话模型分开保存，存在应用私有目录 `settings/image-model.txt`，PUT 时模型名去首尾空白、最多 120 字符，空值返回 `400`。
 
 `GET /api/web/images/models` 用当前激活档案的接口地址和密钥，向 `{base_url}/models` 取列表并按生图模型特征筛选，返回 `{"models":[...],"recommended":[{"id","label","note"}],"notice":"..."}`。多数服务商的模型列表只含对话模型（商汤日日新的 `sensenova-u1.5-lite` 不在其中），因此按接口地址附带内置推荐：`token.sensenova.cn` 给出 `sensenova-u1.5-lite`、`sensenova-u1.5-fast`、`sensenova-u1-fast`，`api.openai.com` 给出 `gpt-image-1`、`dall-e-3`，其他地址没有内置推荐。接口结果若一个都不像生图模型则原样保留，避免自建代理的自定义名字被过滤。上游失败时仍返回内置推荐并在 `notice` 说明原因；没有内置推荐时返回 `502`。该接口不保存设置。
+
+生图与模型拉取的失败响应把上游原因压成一句可读文案放在 `error` 字段：优先取上游 JSON 的 `error.message`、`error`、`message` 或 `detail`，取不到时把原始响应压成单行并截到 400 字符，格式为 `生图失败：HTTP 400 · <原因>`。不要用 StatusPages 的通用 500，否则界面只剩一句 Internal server error。
 
 模型发现向 OpenAI 兼容接口发送 `GET {base_url}/models`，读取 `data[].id` 并返回去重、排序后的模型 ID。接口地址留空时使用 `https://api.openai.com/v1`。密钥留空时，仅在指定档案的模型列表地址与请求地址一致时复用该档案的密钥。没有可用密钥时，向上游发送不带 `Authorization` 的请求，以支持公开的模型列表。上游返回 `401` 时，此接口返回 `502` 并提示填写或核对 API Key。请求不会保存模型设置。
 

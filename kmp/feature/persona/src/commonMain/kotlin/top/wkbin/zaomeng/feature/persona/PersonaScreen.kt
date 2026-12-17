@@ -1,6 +1,7 @@
 package top.wkbin.zaomeng.feature.persona
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
@@ -1155,6 +1156,17 @@ private fun PortraitGenerateDialog(
                     enabled = !state.loadingImageModels && !state.generatingPortrait,
                     minWidth = 0.dp,
                 )
+                // 报错紧跟在按钮下面：候选列表在下面滚动，放它后面会被弹窗裁掉。
+                // 长按可以复制，方便把原因发回来。
+                if (state.portraitError.isNotBlank()) {
+                    SelectionContainer {
+                        Text(
+                            state.portraitError,
+                            style = COUITheme.textStyles.bodyXS,
+                            color = COUITheme.colorScheme.error,
+                        )
+                    }
+                }
                 if (state.imageModelOptions.isNotEmpty() || state.imageModelNotice.isNotBlank()) {
                     // 候选可能很多，键盘弹出后空间更小：限制高度并允许滚动，
                     // 否则弹窗会把后面的候选直接裁掉。
@@ -1189,13 +1201,6 @@ private fun PortraitGenerateDialog(
                             }
                         }
                     }
-                }
-                if (state.portraitError.isNotBlank()) {
-                    Text(
-                        state.portraitError,
-                        style = COUITheme.textStyles.bodyXS,
-                        color = COUITheme.colorScheme.error,
-                    )
                 }
                 if (state.generatingPortrait) {
                     Text(

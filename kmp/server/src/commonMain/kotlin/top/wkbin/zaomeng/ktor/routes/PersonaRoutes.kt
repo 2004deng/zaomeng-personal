@@ -21,6 +21,7 @@ import top.wkbin.zaomeng.ktor.services.CardMetadataChangedException
 import top.wkbin.zaomeng.data.api.UpdateSillyTavernCardMetadataRequest
 import top.wkbin.zaomeng.data.api.GeneratePortraitRequest
 import top.wkbin.zaomeng.data.api.ImageModelDto
+import top.wkbin.zaomeng.ktor.services.ImageGenerationException
 import top.wkbin.zaomeng.ktor.services.ImageGenerationService
 
 fun Route.personaRoutes(service: PersonaService, images: ImageGenerationService) {
@@ -29,12 +30,16 @@ fun Route.personaRoutes(service: PersonaService, images: ImageGenerationService)
             call.respond(ImageModelDto(images.imageModel()))
         }
         get("/models") {
-            call.respond(images.listModels())
+            imageCall { call.respond(images.listModels()) }
         }
         put("/model") {
-            val request = call.receive<ImageModelDto>()
-            images.saveImageModel(request.model)
-            call.respond(ImageModelDto(images.imageModel()))
+            try {
+                val request = call.receive<ImageModelDto>()
+                images.saveImageModel(request.model)
+                call.respond(ImageModelDto(images.imageModel()))
+            } catch (error: IllegalArgumentException) {
+                call.respondError(HttpStatusCode.BadRequest, error.message ?: "生图模型无效。")
+            }
         }
     }
     route("/api/web/runs/{run_id}/personas/{character}") {
@@ -85,10 +90,12 @@ fun Route.personaRoutes(service: PersonaService, images: ImageGenerationService)
             }
         }
         post("/avatar/generate") {
-            personaCall { runId, character ->
-                val request = call.receive<GeneratePortraitRequest>()
-                val bytes = withContext(platformIoDispatcher) { images.generate(request.prompt) }
-                call.respond(service.saveAvatar(runId, character, bytes))
+            imageCall {
+                personaCall { runId, character ->
+                    val request = call.receive<GeneratePortraitRequest>()
+                    val bytes = withContext(platformIoDispatcher) { images.generate(request.prompt) }
+                    call.respond(service.saveAvatar(runId, character, bytes))
+                }
             }
         }
         get("/avatar") {
@@ -113,6 +120,23 @@ fun Route.personaRoutes(service: PersonaService, images: ImageGenerationService)
                 val request = call.receive<top.wkbin.zaomeng.data.api.ApplyPersonaEvolutionRequest>()
                 call.respond(service.applyEvolution(runId, character, request.changes))
             }
+        }
+    }
+}
+
+/**
+ * 把生图失败按原因映射成状态码。
+ *
+ * 缺模型名、缺地址这类还没发请求的失败是 400，上游拒绝是 502；文案原样带给客户端，
+ * 否则 StatusPages 只会回一句 "Internal server error"，用户看不到原因。
+ */
+private suspend fun RoutingContext.imageCall(block: suspend () -> Unit) {
+    try {
+        block()
+    } catch (error: ImageGenerationException) {
+        if (!call.response.isCommitted) {
+            val status = if (error.badRequest) HttpStatusCode.BadRequest else HttpStatusCode.BadGateway
+            call.respondError(status, error.message ?: "生图失败。")
         }
     }
 }
