@@ -30,6 +30,7 @@ class AndroidAppPlatform(context: Context) : AppPlatform {
 
     override val filesDir: Path = File(appContext.filesDir, "zaomeng-files").absolutePath.toPath()
 
+    /** 必须与 androidApp 的 file_paths.xml 中 updates 的 cache-path 前缀一致。 */
     override val cacheDir: Path = File(appContext.cacheDir, "zaomeng-cache").absolutePath.toPath()
 
     override val distillationForeground = AndroidDistillationForeground(appContext)

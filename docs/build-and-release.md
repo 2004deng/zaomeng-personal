@@ -99,8 +99,10 @@ KEY_PASSWORD        # keyPassword
 
 1. 只接受正式 Release，且必须能从正文解析出 `versionCode`（上面的发布模板已写入）；
 2. 只有 `versionCode` 高于当前安装版本时才提示；草稿、预发布和非本仓库下载地址一律忽略；
-3. APK 静默下载到缓存 `updates/`，先写 `.part` 再原子改名，中断后按 `Range` 续传并校验大小；
-4. 下载完成后通过 `FileProvider` 交给系统安装器，安装仍需用户在系统界面确认。
+3. APK 静默下载到缓存 `zaomeng-cache/updates/`，先写 `.part` 再原子改名，中断后按 `Range` 续传并校验大小；
+   `res/xml/file_paths.xml` 的 `<cache-path>` 必须与该目录一致，否则 `FileProvider.getUriForFile` 会失败；
+4. 下载完成后通过 `FileProvider` 交给系统安装器，安装仍需用户在系统界面确认；Android 8+ 需要用户先在
+   「安装未知应用」中允许造梦，未允许时点击安装会先跳到该设置页。
 
 Release 正文的 `versionCode` 行是更新检查的契约，修改发布模板时要保留该行，否则新版本不会被提示。
 
