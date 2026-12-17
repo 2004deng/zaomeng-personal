@@ -912,6 +912,8 @@ GET 可传 `session_id` 应用当前分支的事实纠错与来源可见性，�
 
 `GET /api/web/images/models` 用当前激活档案的接口地址和密钥，向 `{base_url}/models` 取列表并按生图模型特征筛选，返回 `{"models":[...],"recommended":[{"id","label","note"}],"notice":"..."}`。多数服务商的模型列表只含对话模型（商汤日日新的 `sensenova-u1.5-lite` 不在其中），因此按接口地址附带内置推荐：`token.sensenova.cn` 给出 `sensenova-u1.5-lite`、`sensenova-u1.5-fast`、`sensenova-u1-fast`，`api.openai.com` 给出 `gpt-image-1`、`dall-e-3`，其他地址没有内置推荐。接口结果若一个都不像生图模型则原样保留，避免自建代理的自定义名字被过滤。上游失败时仍返回内置推荐并在 `notice` 说明原因；没有内置推荐时返回 `502`。该接口不保存设置。
 
+生图请求使用独立的超时（180 秒）与连接超时（30 秒），不受模型档案的对话超时限制：出图通常要 10–60 秒，按对话默认超时会被直接打断。超时统一报「生成图片超时（已等待 180 秒）」，而不是把底层 socket 异常原样抛给用户。
+
 生图与模型拉取的失败响应把上游原因压成一句可读文案放在 `error` 字段：优先取上游 JSON 的 `error.message`、`error`、`message` 或 `detail`，取不到时把原始响应压成单行并截到 400 字符，格式为 `生图失败：HTTP 400 · <原因>`。不要用 StatusPages 的通用 500，否则界面只剩一句 Internal server error。
 
 模型发现向 OpenAI 兼容接口发送 `GET {base_url}/models`，读取 `data[].id` 并返回去重、排序后的模型 ID。接口地址留空时使用 `https://api.openai.com/v1`。密钥留空时，仅在指定档案的模型列表地址与请求地址一致时复用该档案的密钥。没有可用密钥时，向上游发送不带 `Authorization` 的请求，以支持公开的模型列表。上游返回 `401` 时，此接口返回 `502` 并提示填写或核对 API Key。请求不会保存模型设置。

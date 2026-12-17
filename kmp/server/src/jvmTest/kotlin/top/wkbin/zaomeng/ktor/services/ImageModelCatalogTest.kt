@@ -129,4 +129,27 @@ class ImageModelCatalogTest {
         assertContains(error.message.orEmpty(), "keystore is locked")
         assertEquals(false, error.badRequest)
     }
+
+    @Test
+    fun slowGenerationIsReportedAsTimeoutInsteadOfRawSocketError() = runBlocking<Unit> {
+        val root = Files.createTempDirectory("zaomeng-image-timeout").toFile().absolutePath.toPath()
+        val storage = StorageService(root)
+        val keys = ModelApiKeyService(FileSecureKeyValueStore(root / "test.properties"))
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/images/generations") { exchange ->
+            Thread.sleep(1_500)
+            exchange.use { it.sendResponseHeaders(200, -1) }
+        }
+        server.start()
+        val baseUrl = "http://127.0.0.1:${server.address.port}/v1"
+        try {
+            SettingsManagementService(storage, keys).saveModelSettings("openai-compatible", "m", baseUrl, "k")
+            val images = ImageGenerationService(storage, apiKey = { "test-key" }, timeoutMillis = 200)
+            images.saveImageModel("sensenova-u1.6-lite")
+            val error = assertFailsWith<ImageGenerationException> { images.generate("一只海獭") }
+            assertContains(error.message.orEmpty(), "超时")
+        } finally {
+            server.stop(0)
+        }
+    }
 }

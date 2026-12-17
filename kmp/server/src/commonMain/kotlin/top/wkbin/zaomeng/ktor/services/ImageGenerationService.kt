@@ -2,6 +2,7 @@ package top.wkbin.zaomeng.ktor.services
 
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -45,7 +46,19 @@ class ImageGenerationException(message: String, val badRequest: Boolean = false)
 class ImageGenerationService(
     private val storage: StorageService,
     private val apiKey: () -> String?,
-    private val httpClient: HttpClient = HttpClient(createHttpClientEngine()) { expectSuccess = false },
+    /**
+     * 生图是慢请求：OkHttp 默认 10 秒 socket 超时会把 4K 出图直接打断，
+     * 所以这里单独给一个宽松的超时，和对话请求的档案超时分开。
+     */
+    private val timeoutMillis: Long = IMAGE_REQUEST_TIMEOUT_MILLIS,
+    private val httpClient: HttpClient = HttpClient(createHttpClientEngine()) {
+        expectSuccess = false
+        install(HttpTimeout) {
+            requestTimeoutMillis = timeoutMillis
+            connectTimeoutMillis = 30_000
+            socketTimeoutMillis = timeoutMillis
+        }
+    },
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -105,10 +118,20 @@ class ImageGenerationService(
         throw error
     } catch (error: Throwable) {
         PlatformLog.e(TAG, "image $action failed", error)
+        if (isTimeout(error)) {
+            throw ImageGenerationException(
+                "${action}超时（已等待 ${timeoutMillis / 1000} 秒）：模型可能还在计算，稍后重试或把尺寸调小。",
+            )
+        }
         val kind = error::class.simpleName ?: "未知错误"
         val reason = error.message?.takeIf { it.isNotBlank() } ?: "没有更多信息"
         throw ImageGenerationException("${action}失败（$kind）：$reason")
     }
+
+    /** 超时的异常类型各平台不同（OkHttp 的 SocketTimeoutException、Ktor 的 HttpRequestTimeoutException），按名字判断。 */
+    private fun isTimeout(error: Throwable): Boolean =
+        "Timeout" in error::class.simpleName.orEmpty() ||
+            error.message?.contains("timeout", ignoreCase = true) == true
 
     private suspend fun fetchModelIds(baseUrl: String, key: String): List<String> {
         val response = httpClient.get(baseUrl + "/models") {
@@ -187,6 +210,7 @@ class ImageGenerationService(
 
     private companion object {
         const val TAG = "ZaomengImage"
+        const val IMAGE_REQUEST_TIMEOUT_MILLIS = 180_000L
         val IMAGE_MODEL_FILE = "settings/image-model.txt".toPath()
         val whitespace = Regex("\\s+")
 
