@@ -1146,14 +1146,28 @@ private fun PortraitGenerateDialog(
                     enabled = !state.loadingImageModels && !state.generatingPortrait,
                     minWidth = 0.dp,
                 )
-                state.imageModels.take(12).forEach { candidate ->
+                if (state.imageModelNotice.isNotBlank()) {
+                    Text(
+                        state.imageModelNotice,
+                        style = COUITheme.textStyles.bodyXS,
+                        color = COUITheme.colorScheme.labelSecondary,
+                    )
+                }
+                state.imageModelOptions.take(12).forEach { candidate ->
                     TextButton(
-                        text = candidate,
-                        onClick = { model = candidate },
+                        text = candidate.label.ifBlank { candidate.id },
+                        onClick = { model = candidate.id },
                         enabled = !state.generatingPortrait,
                         minWidth = 0.dp,
                         textStyle = COUITheme.textStyles.bodyXS,
                     )
+                    if (candidate.note.isNotBlank()) {
+                        Text(
+                            candidate.note,
+                            style = COUITheme.textStyles.bodyXS,
+                            color = COUITheme.colorScheme.labelSecondary,
+                        )
+                    }
                 }
                 if (state.portraitError.isNotBlank()) {
                     Text(

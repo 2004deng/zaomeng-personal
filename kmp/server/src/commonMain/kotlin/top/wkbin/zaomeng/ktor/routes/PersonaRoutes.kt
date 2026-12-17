@@ -21,7 +21,6 @@ import top.wkbin.zaomeng.ktor.services.CardMetadataChangedException
 import top.wkbin.zaomeng.data.api.UpdateSillyTavernCardMetadataRequest
 import top.wkbin.zaomeng.data.api.GeneratePortraitRequest
 import top.wkbin.zaomeng.data.api.ImageModelDto
-import top.wkbin.zaomeng.data.api.ImageModelsDto
 import top.wkbin.zaomeng.ktor.services.ImageGenerationService
 
 fun Route.personaRoutes(service: PersonaService, images: ImageGenerationService) {
@@ -30,7 +29,7 @@ fun Route.personaRoutes(service: PersonaService, images: ImageGenerationService)
             call.respond(ImageModelDto(images.imageModel()))
         }
         get("/models") {
-            call.respond(ImageModelsDto(withContext(platformIoDispatcher) { images.listModels() }))
+            call.respond(images.listModels())
         }
         put("/model") {
             val request = call.receive<ImageModelDto>()

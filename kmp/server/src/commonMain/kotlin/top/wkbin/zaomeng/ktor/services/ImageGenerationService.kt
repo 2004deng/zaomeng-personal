@@ -17,6 +17,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okio.ByteString.Companion.decodeBase64
 import okio.Path.Companion.toPath
+import top.wkbin.zaomeng.data.api.ImageModelsDto
 import top.wkbin.zaomeng.platform.createHttpClientEngine
 import top.wkbin.zaomeng.platform.platformIoDispatcher
 
@@ -45,21 +46,47 @@ class ImageGenerationService(
         storage.writeTextAtomically(IMAGE_MODEL_FILE, normalized)
     }
 
-    /** 拉取服务商返回的模型列表（OpenAI 兼容的 `/models`），供界面选择生图模型。 */
-    suspend fun listModels(): List<String> = withContext(platformIoDispatcher) {
+    /**
+     * 可用的生图模型：内置推荐 + 接口返回。
+     *
+     * 接口的 `/models` 是对话模型清单，商汤日日新的生图模型不在其中，所以即使请求成功
+     * 也可能一个生图模型都没有。接口失败时仍返回内置推荐，界面不至于空白。
+     */
+    suspend fun listModels(): ImageModelsDto = withContext(platformIoDispatcher) {
         val settings = storage.readModelSettings() ?: throw IllegalStateException("请先配置模型接口地址。")
         val activeProfile = settings.profiles.firstOrNull { it.profileId == settings.activeProfileId }
             ?: settings.profiles.firstOrNull()
         val baseUrl = activeProfile?.baseUrl?.trim()?.trimEnd('/').orEmpty()
         require(baseUrl.isNotEmpty()) { "缺少模型接口地址。" }
         val key = apiKey() ?: throw IllegalStateException("缺少 API Key。")
+        val recommended = ImageModelCatalog.recommendedFor(baseUrl)
+        val discovered = try {
+            fetchModelIds(baseUrl, key)
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            if (recommended.isEmpty()) throw error
+            return@withContext ImageModelsDto(
+                recommended = recommended,
+                notice = "接口没给模型列表（" + (error.message ?: "未知原因").take(120) + "），下面是内置推荐。",
+            )
+        }
+        val filtered = ImageModelCatalog.filterImageModelIds(discovered)
+        ImageModelsDto(
+            models = filtered.filterNot { id -> recommended.any { it.id == id } },
+            recommended = recommended,
+            notice = if (filtered.isEmpty()) "接口没有返回生图模型，下面是内置推荐。" else "",
+        )
+    }
+
+    private suspend fun fetchModelIds(baseUrl: String, key: String): List<String> {
         val response = httpClient.get(baseUrl + "/models") {
             header(HttpHeaders.Authorization, "Bearer " + key)
         }
         if (!response.status.isSuccess()) {
             throw IllegalStateException("拉取模型失败：HTTP " + response.status.value + " " + response.bodyAsText().take(200))
         }
-        json.decodeFromString<ModelListResponse>(response.bodyAsText())
+        return json.decodeFromString<ModelListResponse>(response.bodyAsText())
             .data.map { it.id.trim() }
             .filter { it.isNotEmpty() }
             .distinct()

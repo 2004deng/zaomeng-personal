@@ -749,6 +749,7 @@ Android 客户端在请求前按会话保存已尝试发送的输入、原请求
 | POST | `/evolve/apply` | `ApplyPersonaEvolutionRequest` | `200 PersonaReview` |
 | POST | `/avatar` | `multipart/form-data`，文件 part 名为 `file` | `200 {"character":"...","avatar_version":"..."}` |
 | GET | `/avatar` | 无 | `200 image/png` |
+| POST | `/avatar/generate` | `{"prompt":"画面描述"}` | `200 {"character":"...","avatar_version":"..."}`；用生图模型生成后直接写回头像 |
 | GET | `/sillytavern-card` | 无 | `200` Character Card JSON 附件，V3 来源导出 V3，其余导出 V2；人物不存在为 `404` |
 
 角色卡导出读取当前已保存的人物档案。对于 SillyTavern 导入的人物，会保留原卡首句、备用开场和卡内世界书。JSON 文件不含头像和会话记录。
@@ -893,6 +894,9 @@ GET 可传 `session_id` 应用当前分支的事实纠错与来源可见性，�
 | POST | `/api/web/settings/model/test` | `TestModelSettingsRequest` | `200 ModelConnectionTest` |
 | POST | `/api/web/settings/model/discover` | `base_url`、`api_key`、`profile_id`（均可省略） | `200 {"models":["model-id"]}`，`400` 请求或地址无效，`502` 上游请求或解析失败，`500` 内部错误 |
 | POST | `/api/web/settings/model/detect-capabilities` | `TestModelSettingsRequest` | `200 ModelCapabilityReport` |
+| GET | `/api/web/images/model` | 无 | `200 {"model":"..."}` |
+| PUT | `/api/web/images/model` | `{"model":"..."}` | `200 {"model":"..."}` |
+| GET | `/api/web/images/models` | 无 | `200 ImageModels`，`400` 缺少地址或密钥，`502` 上游失败且没有内置推荐 |
 | POST | `/api/web/settings/model/profiles/{profile_id}/activate` | 无 | `200 ModelSettings` |
 | DELETE | `/api/web/settings/model/profiles/{profile_id}` | 无 | `200 ModelSettings` |
 
@@ -903,6 +907,10 @@ GET 可传 `session_id` 应用当前分支的事实纠错与来源可见性，�
 已验证的模型硬性限制优先于档案和任务默认值，按实际服务地址与精确模型 ID 匹配：日日新 `token.sensenova.cn` 的 `kimi-k3` 固定使用温度 `1.0`，保存和设置响应也返回该有效值；旧档案不必重新保存即可发出兼容请求。该平台的 `glm-5.3` 必须启用思考，旧值 `reasoning_effort=off` 按 `auto` 处理，实际请求发送 `thinking:{"type":"enabled"}`；设置界面不提供关闭选项。能力检测直接报告 `reasoning_off_status=unsupported`、`reasoning_off_supported=false`，不发送关闭探测、不推荐 `off`，该已知限制不受其他探测限流导致的 `unknown` 影响。其他平台的同名模型及未列出的模型沿用原有规则。
 
 模型地址接受 API 基础地址（如 `https://token.sensenova.cn/v1`）和完整对话端点（如 `https://token.sensenova.cn/v1/chat/completions`）。保存时将完整端点规范化为基础地址；模型发现、连接测试、能力检测和正式生成也兼容已有档案中的完整端点。规范化保留自定义代理路径前缀。同一档案的这两种等价地址可复用已存密钥，不同接口地址仍独立处理。保存已有密钥的档案时，若规范化后的接口地址改变且 `api_key` 留空，返回 `400` 并保留原档案，需重新填写新接口的密钥后保存。安全存储写入密钥失败会中止保存，不会把模型配置写入后假报成功。Ollama 的密钥为可选；正式生成、连接测试和能力检测均复用同一档案、等价接口的已存密钥，没有可用密钥时不发送鉴权头。
+
+生图模型与对话模型分开保存，存在应用私有目录 `settings/image-model.txt`，PUT 时模型名去首尾空白、最多 120 字符，空值返回 `400`。
+
+`GET /api/web/images/models` 用当前激活档案的接口地址和密钥，向 `{base_url}/models` 取列表并按生图模型特征筛选，返回 `{"models":[...],"recommended":[{"id","label","note"}],"notice":"..."}`。多数服务商的模型列表只含对话模型（商汤日日新的 `sensenova-u1.5-lite` 不在其中），因此按接口地址附带内置推荐：`token.sensenova.cn` 给出 `sensenova-u1.5-lite`、`sensenova-u1.5-fast`、`sensenova-u1-fast`，`api.openai.com` 给出 `gpt-image-1`、`dall-e-3`，其他地址没有内置推荐。接口结果若一个都不像生图模型则原样保留，避免自建代理的自定义名字被过滤。上游失败时仍返回内置推荐并在 `notice` 说明原因；没有内置推荐时返回 `502`。该接口不保存设置。
 
 模型发现向 OpenAI 兼容接口发送 `GET {base_url}/models`，读取 `data[].id` 并返回去重、排序后的模型 ID。接口地址留空时使用 `https://api.openai.com/v1`。密钥留空时，仅在指定档案的模型列表地址与请求地址一致时复用该档案的密钥。没有可用密钥时，向上游发送不带 `Authorization` 的请求，以支持公开的模型列表。上游返回 `401` 时，此接口返回 `502` 并提示填写或核对 API Key。请求不会保存模型设置。
 

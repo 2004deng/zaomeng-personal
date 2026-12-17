@@ -3,6 +3,7 @@ package top.wkbin.zaomeng.feature.persona
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import top.wkbin.zaomeng.data.PersonaRepository
+import top.wkbin.zaomeng.data.api.ImageModelOptionDto
 import top.wkbin.zaomeng.data.api.PersonaEvolutionChangeDto
 import top.wkbin.zaomeng.data.api.PersonaEvolutionProposalDto
 import top.wkbin.zaomeng.data.api.PersonaIssueDto
@@ -67,7 +68,9 @@ data class PersonaUiState(
     /** 正在用生图模型生成人物立绘。 */
     val generatingPortrait: Boolean = false,
     val imageModel: String = "",
-    val imageModels: List<String> = emptyList(),
+    /** 生图模型候选：内置推荐在前，接口返回的在后。 */
+    val imageModelOptions: List<ImageModelOptionDto> = emptyList(),
+    val imageModelNotice: String = "",
     val loadingImageModels: Boolean = false,
     val portraitError: String = "",
     val hasLoaded: Boolean = false,
@@ -102,12 +105,19 @@ class PersonaViewModel(
         _uiState.update { it.copy(loadingImageModels = true, portraitError = "") }
         viewModelScope.launch {
             try {
-                val models = repository.listImageModels().models
+                val result = repository.listImageModels()
+                val options = result.recommended + result.models
+                    .map { ImageModelOptionDto(id = it, label = it, note = "") }
                 _uiState.update {
                     it.copy(
                         loadingImageModels = false,
-                        imageModels = models,
-                        portraitError = if (models.isEmpty()) "接口没有返回任何模型。" else "",
+                        imageModelOptions = options,
+                        imageModelNotice = result.notice,
+                        portraitError = if (options.isEmpty() && result.notice.isBlank()) {
+                            "接口没有返回任何模型。"
+                        } else {
+                            ""
+                        },
                     )
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {

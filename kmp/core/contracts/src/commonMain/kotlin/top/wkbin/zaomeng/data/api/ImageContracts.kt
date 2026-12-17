@@ -13,8 +13,23 @@ data class GeneratePortraitRequest(
 data class ImageModelDto(
     val model: String = "",
 )
-/** 服务商可用的模型列表。 */
+/** 生图模型候选项：内置推荐自带标题与说明，接口返回的只有 id。 */
+@Serializable
+data class ImageModelOptionDto(
+    val id: String = "",
+    val label: String = "",
+    val note: String = "",
+)
+
+/**
+ * 可用的生图模型：内置推荐在前，接口返回的在后。
+ *
+ * `/models` 是对话模型列表，多数服务商不把生图模型放进去，因此推荐项随版本内置；
+ * [notice] 在只有内置推荐时说明原因。
+ */
 @Serializable
 data class ImageModelsDto(
     val models: List<String> = emptyList(),
+    val recommended: List<ImageModelOptionDto> = emptyList(),
+    val notice: String = "",
 )

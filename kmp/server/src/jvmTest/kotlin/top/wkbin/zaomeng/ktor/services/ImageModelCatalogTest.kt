@@ -1,0 +1,83 @@
+package top.wkbin.zaomeng.ktor.services
+
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.runBlocking
+import okio.Path.Companion.toPath
+import top.wkbin.zaomeng.data.api.ImageModelOptionDto
+import top.wkbin.zaomeng.platform.FileSecureKeyValueStore
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class ImageModelCatalogTest {
+
+    @Test
+    fun senseNovaRecommendationStartsWithTheNewestModel() {
+        val recommended = ImageModelCatalog.recommendedFor("https://token.sensenova.cn/v1")
+        assertEquals("sensenova-u1.5-lite", recommended.first().id)
+        assertTrue(recommended.all { it.note.isNotBlank() })
+    }
+
+    @Test
+    fun onlyKnownProvidersGetBuiltInRecommendations() {
+        assertEquals("gpt-image-1", ImageModelCatalog.recommendedFor("https://api.openai.com/v1").first().id)
+        assertTrue(ImageModelCatalog.recommendedFor("https://example.com/v1").isEmpty())
+    }
+
+    @Test
+    fun discoveredChatModelsAreFilteredOut() {
+        val filtered = ImageModelCatalog.filterImageModelIds(
+            listOf("sensenova-6.5-pro", " sensenova-u1.5-lite ", "dall-e-3", "  ", "sensenova-6.5-pro"),
+        )
+        assertEquals(listOf("sensenova-u1.5-lite", "dall-e-3"), filtered)
+    }
+
+    @Test
+    fun undiscoverableNamesAreKeptVerbatim() {
+        assertEquals(listOf("a", "b"), ImageModelCatalog.filterImageModelIds(listOf("a", "b")))
+    }
+
+    @Test
+    fun mergePutsRecommendationsFirstAndDropsDuplicates() {
+        val merged = ImageModelCatalog.merge(
+            listOf(ImageModelOptionDto("sensenova-u1.5-lite", "U1.5 Lite", "最新")),
+            listOf("sensenova-u1.5-lite", "dall-e-3", "dall-e-3"),
+        )
+        assertEquals(listOf("sensenova-u1.5-lite", "dall-e-3"), merged.map { it.id })
+        assertEquals("U1.5 Lite", merged.first().label)
+        assertEquals("dall-e-3", merged[1].label)
+    }
+
+    @Test
+    fun listModelsDropsChatModelsFromTheProviderList() = runBlocking<Unit> {
+        val root = Files.createTempDirectory("zaomeng-image-models").toFile().absolutePath.toPath()
+        val storage = StorageService(root)
+        val keys = ModelApiKeyService(FileSecureKeyValueStore(root / "test.properties"))
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/v1/models") { exchange ->
+            exchange.use {
+                val response = """{"data":[{"id":"sensenova-6.5-pro"},{"id":"sensenova-u1.5-lite"},{"id":"dall-e-3"}]}"""
+                    .encodeToByteArray()
+                it.responseHeaders.add("Content-Type", "application/json")
+                it.sendResponseHeaders(200, response.size.toLong())
+                it.responseBody.write(response)
+            }
+        }
+        server.start()
+        val baseUrl = "http://127.0.0.1:${server.address.port}/v1"
+        try {
+            SettingsManagementService(storage, keys).saveModelSettings(
+                "openai-compatible", "sensenova-6.5-pro", baseUrl, "test-key",
+            )
+            val images = ImageGenerationService(storage, apiKey = { "test-key" })
+            val result = images.listModels()
+            assertEquals(listOf("dall-e-3", "sensenova-u1.5-lite"), result.models)
+            assertTrue(result.recommended.isEmpty())
+            assertEquals("", result.notice)
+        } finally {
+            server.stop(0)
+        }
+    }
+}
