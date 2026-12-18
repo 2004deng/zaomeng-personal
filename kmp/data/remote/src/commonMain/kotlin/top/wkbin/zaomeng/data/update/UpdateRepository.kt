@@ -134,11 +134,18 @@ class UpdateRepository(
         val resume = existing > 0 && response.status.value == 206
         if (existing > 0 && !resume) fs.delete(partial)
         val length = response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0L
-        val total = if (resume) existing + length else length
+        // 重定向后的 CDN 响应可能没有 Content-Length；退回 Release 元数据里的大小，
+        // 否则界面只能显示未知进度，看起来像一直卡在 0%。
+        val total = when {
+            resume && length > 0 -> existing + length
+            length > 0 -> length
+            else -> update.sizeBytes
+        }
         var downloaded = if (resume) existing else 0L
         val channel = response.bodyAsChannel()
+        onProgress(downloaded, total)
         fs.appendingSink(partial).buffer().use { sink ->
-            val buffer = ByteArray(64 * 1024)
+            val buffer = ByteArray(16 * 1024)
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val read = channel.readAvailable(buffer, 0, buffer.size)

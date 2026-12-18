@@ -101,6 +101,7 @@ KEY_PASSWORD        # keyPassword
 2. 只有 `versionCode` 高于当前安装版本时才提示；草稿、预发布和非本仓库下载地址一律忽略；
 3. APK 静默下载到缓存 `zaomeng-cache/updates/`，先写 `.part` 再原子改名，中断后按 `Range` 续传并校验大小；
    `res/xml/file_paths.xml` 的 `<cache-path>` 必须与该目录一致，否则 `FileProvider.getUriForFile` 会失败；
+   下载中显示百分比与已下载/总字节；响应缺少 `Content-Length` 时用 Release 资产 `size` 作为总量；
 4. 下载完成后通过 `FileProvider` 交给系统安装器，安装仍需用户在系统界面确认；Android 8+ 需要用户先在
    「安装未知应用」中允许造梦，未允许时点击安装会先跳到该设置页。
 

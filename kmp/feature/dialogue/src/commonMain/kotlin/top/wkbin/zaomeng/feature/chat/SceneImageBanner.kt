@@ -36,7 +36,7 @@ internal fun SceneImageBanner(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {

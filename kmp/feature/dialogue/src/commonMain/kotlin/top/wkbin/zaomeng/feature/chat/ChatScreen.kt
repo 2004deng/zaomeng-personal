@@ -305,18 +305,6 @@ fun ChatScreen(
                                 onDismiss = viewModel::clearError,
                             )
                         }
-                        val sceneSession = state.session
-                        if (!searchOpen && sceneSession != null &&
-                            (sceneSession.sceneImageVersion.isNotBlank() ||
-                                state.generatingSceneImage ||
-                                state.sceneImage != null)
-                        ) {
-                            SceneImageBanner(
-                                bytes = state.sceneImage,
-                                generating = state.generatingSceneImage,
-                                onRegenerate = viewModel::openSceneImageDialog,
-                            )
-                        }
                         if (searchOpen) {
                             ChatSearchResults(
                                 query = state.searchQuery,
@@ -367,6 +355,9 @@ fun ChatScreen(
                                     viewModel.listImportedSwipes(session.runId, session.sessionId, index, offset)
                                 },
                                 onBranchImportedSwipe = viewModel::branchFromImportedSwipe,
+                                sceneImage = state.sceneImage,
+                                generatingSceneImage = state.generatingSceneImage,
+                                onOpenSceneImageDialog = viewModel::openSceneImageDialog,
                                 modifier = Modifier.weight(1f).topAppBarSearchContent(searchState),
                             )
                         }

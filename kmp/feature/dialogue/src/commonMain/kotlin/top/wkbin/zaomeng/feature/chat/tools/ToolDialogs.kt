@@ -113,7 +113,7 @@ internal fun DirectorToolDialog(
                     value = goal,
                     onValueChange = onGoalChange,
                     modifier = Modifier.fillMaxWidth(),
-                    label = if (action == "fourth_wall") "以作者身份对角色下什么指令" else "这一幕希望怎样发展",
+                    label = if (action == "fourth_wall") "以作者身份对角色提出什么要求" else "这一幕希望怎样发展",
                     singleLine = false,
                     minLines = 3,
                     maxLines = 6,

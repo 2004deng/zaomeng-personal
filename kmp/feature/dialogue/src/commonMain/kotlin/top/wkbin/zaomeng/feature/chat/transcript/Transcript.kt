@@ -142,6 +142,9 @@ internal fun Transcript(
     onLoadImportedSwipes: suspend (messageIndex: String, offset: Int) -> ImportedSwipePageDto,
     onBranchImportedSwipe: (messageIndex: String, swipeIndex: Int) -> Unit,
     onCorrectFact: (TranscriptItemDto) -> Unit,
+    sceneImage: ByteArray? = null,
+    generatingSceneImage: Boolean = false,
+    onOpenSceneImageDialog: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
@@ -225,7 +228,14 @@ internal fun Transcript(
             (if (sending && modelReasoning.isNotBlank()) 1 else 0) +
             if (pendingUserMessage == null) 0 else 1
     val showHistoryHeader = hasMoreHistory || loadingEarlier
-    val lastContentIndex = (visibleCount + (if (showHistoryHeader) 1 else 0) - 1).coerceAtLeast(0)
+    val showSceneImage = session.sceneImageVersion.isNotBlank() ||
+        sceneImage != null || generatingSceneImage
+    val lastContentIndex = (
+        visibleCount +
+            (if (showHistoryHeader) 1 else 0) +
+            (if (showSceneImage) 1 else 0) -
+            1
+        ).coerceAtLeast(0)
     val contentRevision = (transcript.lastOrNull()?.message?.hashCode() ?: 0) * 31 +
             streamingReplies.sumOf { it.text.length + it.innerThought.length } * 17 +
             modelReasoning.length * 13 +
@@ -293,6 +303,16 @@ internal fun Transcript(
                             )
                         }
                     }
+                }
+            }
+
+            if (showSceneImage) {
+                item(key = "scene-image") {
+                    SceneImageBanner(
+                        bytes = sceneImage,
+                        generating = generatingSceneImage,
+                        onRegenerate = onOpenSceneImageDialog,
+                    )
                 }
             }
 

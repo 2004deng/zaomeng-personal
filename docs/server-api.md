@@ -450,7 +450,7 @@ SillyTavern 聊天迁移使用 UTF-8 JSONL，导入上限 8 MB、20,000 条文�
 ```
 
 - `message` 必填。
-- `message_kind` 允许 `dialogue`、`narration`、`plot`、`fourth_wall`。`fourth_wall` 表示作者从故事之外直接向角色下指令，角色可以回应、质疑、谈判、抵抗或拒绝。
+- `message_kind` 允许 `dialogue`、`narration`、`plot`、`fourth_wall`。`fourth_wall` 表示作者从故事之外直接向角色下指令，角色可以回应、质疑、谈判、抵抗或拒绝；即使角色执行指令，行动也必须发自角色自身的动机、情感与判断，不能写成机械服从。
 - 新生成回复按本轮 payload 的 `response_limit_hint` 执行硬上限：`dialogue`、`narration` 默认最多 2 条，`plot`、`fourth_wall` 默认最多 3 条。若本轮有效 @人物数为 N，上限至少为 N（`plot` 至少为 N+1）。旁白和场景提示各按一条回复计数，不额外豁免。
 - 服务端先规范化 speaker、过滤空白正文及未知/禁止发言者，再去掉连续同一 canonical speaker 的备选回复，最后取上限内的有效对象。被过滤对象不占名额；正文和角色内心去掉首尾空白，保留内部空白。模型输出主协议为 NDJSON，兼容旧 JSON 数组和 `responses` 包装对象；不启用纯文本兜底。
 - 本轮人物发言以 `input.allowed_responders` 为白名单。未登记临时 NPC 只能由旁白或场景提示转述，不以新名字单独回复；插件已登记、列入参与者且位于本轮白名单中的 NPC 仍可发言。

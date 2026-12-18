@@ -502,7 +502,7 @@ internal fun ChatComposer(
         }
         if (state.messageKind == "fourth_wall") {
             Text(
-                "角色可以直接回应、违抗或与你谈判。",
+                "角色可以回应、质疑、谈判、违抗或拒绝；即使照做，也会出于自己的内心。",
                 modifier = Modifier.padding(bottom = 6.dp),
                 style = COUITheme.textStyles.description,
                 color = COUITheme.colorScheme.labelSecondary,
@@ -555,7 +555,7 @@ internal fun ChatComposer(
                 label = when (state.messageKind) {
                     "narration" -> "描述一个场景变化…"
                     "plot" -> "交代希望下一拍怎样发展…"
-                    "fourth_wall" -> "以作者身份直接对角色下令…"
+                    "fourth_wall" -> "以作者身份对角色提出要求…"
                     else -> "写下你想说的话…"
                 },
                 minLines = 1,

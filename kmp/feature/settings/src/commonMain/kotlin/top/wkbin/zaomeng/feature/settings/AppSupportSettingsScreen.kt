@@ -113,7 +113,11 @@ private fun SettingsSupportGroup(
                 item {
                     SettingsRow(
                         title = "下载新版本",
-                        subtitle = "v" + available.versionName + "（" + available.versionCode + "）",
+                        subtitle = if (update.downloading) {
+                            downloadProgressText(update)
+                        } else {
+                            "v" + available.versionName + "（" + available.versionCode + "）"
+                        },
                         value = if (update.downloading) percentText(update.downloaded) else "下载",
                         enabled = !update.downloading,
                         onClick = onDownloadUpdate,
@@ -179,7 +183,26 @@ private fun updateSubtitle(update: UpdateUiState): String = when {
 }
 
 private fun percentText(downloaded: Float): String =
-    if (downloaded < 0f) "下载中" else ((downloaded * 100).toInt()).toString() + "%"
+    if (downloaded < 0f) {
+        "下载中"
+    } else {
+        val tenths = (downloaded * 1000).toInt().coerceIn(0, 1000)
+        "${tenths / 10}.${tenths % 10}%"
+    }
+
+private fun bytesText(bytes: Long): String = when {
+    bytes >= 1024 * 1024 -> {
+        val tenths = (bytes * 10 + 512 * 1024) / (1024 * 1024)
+        "${tenths / 10}.${tenths % 10} MB"
+    }
+    bytes >= 1024 -> "${(bytes + 512) / 1024} KB"
+    else -> "$bytes B"
+}
+
+private fun downloadProgressText(update: UpdateUiState): String {
+    val done = bytesText(update.downloadedBytes)
+    return if (update.totalBytes > 0L) "$done / ${bytesText(update.totalBytes)}" else "已下载 $done"
+}
 
 /** 下载进度条：总大小未知时只显示底槽，避免给出假进度。 */
 @Composable

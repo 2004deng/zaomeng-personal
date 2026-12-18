@@ -69,7 +69,6 @@ import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TextButton
 import io.github.suqi8.coui.kmp.basic.TopAppBarSearchBar
 import io.github.suqi8.coui.kmp.basic.rememberTopAppBarSearchState
-import io.github.suqi8.coui.kmp.basic.topAppBarSearchResults
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Add
 import io.github.suqi8.coui.kmp.icon.extended.Close
@@ -355,7 +354,9 @@ fun SessionsScreen(
                 onRetry = lazySessions::retry,
                 onEnsureAvatars = viewModel::ensureAvatars,
                 contentPadding = scope.contentPadding,
-                modifier = Modifier.couiPageScroll(scope).topAppBarSearchResults(searchState),
+                // 这页的列表既是普通内容也是搜索结果，不能套 topAppBarSearchResults：
+                // 那会把未搜索时的 alpha 归零，导致首次进入只看到空白。
+                modifier = Modifier.couiPageScroll(scope),
             )
         }
 

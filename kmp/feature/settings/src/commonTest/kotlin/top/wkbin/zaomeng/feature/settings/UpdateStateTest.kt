@@ -56,9 +56,25 @@ class UpdateStateTest {
         // 静默下载：检查到新版本后不需要再次点击。
         assertEquals(1, source.downloads)
         assertEquals(1f, vm.state.value.update.downloaded)
+        assertEquals(100L, vm.state.value.update.downloadedBytes)
+        assertEquals(100L, vm.state.value.update.totalBytes)
         assertFalse(vm.state.value.update.downloading)
         assertEquals(APK_PATH, vm.state.value.update.apkPath)
         assertTrue(vm.state.value.message.contains("可以安装"))
+    }
+
+    @Test
+    fun `download progress falls back to release size when response total is unknown`() = runTest(dispatcher) {
+        val source = FakeSource(NEWER, reportTotal = false)
+        val vm = SettingsViewModel(EmptyModelSettings(), NoDiagnostics, source)
+        advanceUntilIdle()
+
+        vm.checkForUpdate(208)
+        advanceUntilIdle()
+
+        assertEquals(1f, vm.state.value.update.downloaded)
+        assertEquals(100L, vm.state.value.update.downloadedBytes)
+        assertEquals(100L, vm.state.value.update.totalBytes)
     }
 
     @Test
@@ -80,7 +96,10 @@ class UpdateStateTest {
         assertTrue(vm.state.value.update.apkPath.isBlank())
     }
 
-    private class FakeSource(private val available: AppUpdate?) : UpdateSource {
+    private class FakeSource(
+        private val available: AppUpdate?,
+        private val reportTotal: Boolean = true,
+    ) : UpdateSource {
         var downloads = 0
             private set
 
@@ -91,8 +110,9 @@ class UpdateStateTest {
             onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
         ): Path {
             downloads += 1
-            onProgress(update.sizeBytes / 2, update.sizeBytes)
-            onProgress(update.sizeBytes, update.sizeBytes)
+            val total = if (reportTotal) update.sizeBytes else 0L
+            onProgress(update.sizeBytes / 2, total)
+            onProgress(update.sizeBytes, total)
             return APK_PATH.toPath()
         }
 

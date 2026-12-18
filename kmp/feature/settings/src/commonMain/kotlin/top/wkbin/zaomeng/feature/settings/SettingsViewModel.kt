@@ -136,6 +136,9 @@ data class UpdateUiState(
     val downloading: Boolean = false,
     /** 0..1；小于 0 表示总大小未知。 */
     val downloaded: Float = 0f,
+    /** 已下载字节与总字节，用于在百分比很小时也能看出进度。 */
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
     val apkPath: String = "",
     val checked: Boolean = false,
 )
@@ -435,6 +438,9 @@ class SettingsViewModel(
                             checking = false,
                             available = available,
                             apkPath = downloaded,
+                            downloaded = if (downloaded.isNotBlank()) 1f else it.update.downloaded,
+                            downloadedBytes = if (downloaded.isNotBlank()) available?.sizeBytes ?: 0L else it.update.downloadedBytes,
+                            totalBytes = if (downloaded.isNotBlank()) available?.sizeBytes ?: 0L else it.update.totalBytes,
                             checked = true,
                         ),
                         message = when {
@@ -465,17 +471,46 @@ class SettingsViewModel(
         val available = update.available ?: return
         if (update.downloading) return
         mutableState.update {
-            it.copy(error = "", message = "", update = it.update.copy(downloading = true, downloaded = 0f))
+            it.copy(
+                error = "",
+                message = "",
+                update = it.update.copy(
+                    downloading = true,
+                    downloaded = 0f,
+                    downloadedBytes = 0L,
+                    totalBytes = available.sizeBytes,
+                ),
+            )
         }
         viewModelScope.launch {
             try {
                 val path = updates.download(available) { done, total ->
-                    val fraction = if (total > 0L) (done.toFloat() / total).coerceIn(0f, 1f) else -1f
-                    mutableState.update { it.copy(update = it.update.copy(downloaded = fraction)) }
+                    val knownTotal = if (total > 0L) total else available.sizeBytes
+                    val fraction = if (knownTotal > 0L) {
+                        (done.toFloat() / knownTotal).coerceIn(0f, 1f)
+                    } else {
+                        -1f
+                    }
+                    mutableState.update {
+                        it.copy(
+                            update = it.update.copy(
+                                downloaded = fraction,
+                                downloadedBytes = done,
+                                totalBytes = knownTotal,
+                            ),
+                        )
+                    }
                 }
                 mutableState.update {
+                    val completedBytes = it.update.downloadedBytes.coerceAtLeast(available.sizeBytes)
                     it.copy(
-                        update = it.update.copy(downloading = false, apkPath = path.toString()),
+                        update = it.update.copy(
+                            downloading = false,
+                            downloaded = 1f,
+                            downloadedBytes = completedBytes,
+                            totalBytes = available.sizeBytes.coerceAtLeast(completedBytes),
+                            apkPath = path.toString(),
+                        ),
                         message = "新版本 ${available.versionName} 已下载，可以安装。",
                     )
                 }

@@ -171,6 +171,9 @@ class DialogueSpeakerContractTest {
         assertTrue("resist" in modeRule.lowercase() || "refuse" in modeRule.lowercase())
         assertTrue("author" in speakerRule.lowercase())
         assertTrue("refuse" in styleRule.lowercase())
+        assertTrue("inner motive" in modeRule.lowercase())
+        assertTrue("mechanical obedience" in modeRule.lowercase())
+        assertTrue("mechanical compliance" in styleRule.lowercase())
         assertEquals("fourth_wall", DialoguePromptRules.normalizeMessageKind("author"))
     }
 

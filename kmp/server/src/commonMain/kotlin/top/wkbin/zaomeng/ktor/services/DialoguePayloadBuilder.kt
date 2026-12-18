@@ -1073,7 +1073,8 @@ class DialoguePayloadBuilder(
             }
             "fourth_wall" -> {
                 "Return 1-$responseLimitHint in-character replies. " +
-                    "Each character may accept, question, bargain, resist, or refuse; they may address 作者 directly."
+                    "Each character may accept, question, bargain, resist, or refuse; they may address 作者 directly. " +
+                    "If they act on the instruction, show it coming from their own inner motivation, not mechanical obedience."
             }
             else -> {
                 "Return 1-$responseLimitHint in-world replies. " +
@@ -1085,7 +1086,9 @@ class DialoguePayloadBuilder(
             "generation_goal" to (
                 if (normalizedMessageKind == "fourth_wall") {
                     "Let the cast respond to the author as living characters, not as obedient plot pieces. " +
-                        "A response may obey, push back, negotiate, question the author, or refuse."
+                        "A response may obey, push back, negotiate, question the author, or refuse. " +
+                        "When a character does carry out the author's instruction, the action must arise from their own inner motive, " +
+                        "feelings, and judgment; never write mechanical compliance."
                 } else if (normalizedMessageKind == "plot") {
                     "Carry out the user's director instruction as a mandatory story event: make it actually happen in this turn, " +
                         "then let the cast react in character. Persona, relationships, scene card and locked facts shape how it happens, " +
@@ -1164,7 +1167,8 @@ class DialoguePayloadBuilder(
             "fourth_wall" -> listOf(
                 mapOf(
                     "speaker" to "CharacterName",
-                    "message" to "An in-character reply that may obey, question, bargain, resist, or refuse the author.",
+                    "message" to "An in-character reply that may obey, question, bargain, resist, or refuse the author. " +
+                        "If obeying, act from the character's own inner motivation rather than mechanical compliance.",
                     "inner_thought" to (if (includeInnerThoughts) "What the character thinks but does not say." else null),
                 ).filterValues { it != null },
             )
@@ -1185,6 +1189,7 @@ class DialoguePayloadBuilder(
             if (normalizedMessageKind == "fourth_wall") {
                 "Return only in-character replies that may address the author directly. " +
                     "Do not force obedience; resistance, questions, bargaining, and refusal are valid. " +
+                    "If a character acts on the instruction, the action must come from their own inner motive and feelings, not mechanical obedience. " +
                     "Do not add a standalone scene beat unless a concrete physical action is required. "
             } else if (normalizedMessageKind == "plot") {
                 "Return the required scene-level beat first, then in-world character reactions. " +

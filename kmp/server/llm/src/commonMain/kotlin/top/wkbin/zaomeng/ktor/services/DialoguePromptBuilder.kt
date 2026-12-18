@@ -635,6 +635,7 @@ class DialoguePromptBuilder(
         turnSystemParts.add(instructions["mention_rule"]?.toString()?.trim().orEmpty())
         turnSystemParts.add(instructions["temporary_npc_rule"]?.toString()?.trim().orEmpty())
         when (messageKind) {
+            "fourth_wall" -> turnSystemParts.add(promptLoader.getTurnSystemRule("fourth_wall_inner_motive_rule"))
             "narration" -> turnSystemParts.add(promptLoader.getTurnSystemRule("narration_progression_rule"))
             "plot" -> turnSystemParts.add(promptLoader.getTurnSystemRule("director_execution_rule"))
         }

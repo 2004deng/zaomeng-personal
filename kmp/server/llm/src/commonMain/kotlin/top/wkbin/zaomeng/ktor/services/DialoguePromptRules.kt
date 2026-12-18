@@ -22,7 +22,9 @@ object DialoguePromptRules {
         if (messageKind.trim() == "fourth_wall") {
             return "The user is the author speaking from outside the story. " +
                 "Characters may accept, question, resist, bargain, or refuse; they may acknowledge the story itself and address the author directly. " +
-                "They must remain recognizably in character."
+                "They must remain recognizably in character. " +
+                "When a character acts on the author's instruction, the action must come from their own inner motive, feelings, and judgment—" +
+                "make it their own choice or let them resist instead of writing mechanical obedience."
         }
         if (messageKind.trim() == "narration") {
             val controlled = controlledCharacter.trim()
@@ -58,7 +60,8 @@ object DialoguePromptRules {
     fun speakerRule(mode: String, session: Map<String, Any?>, messageKind: String = "dialogue"): String {
         if (messageKind.trim() == "fourth_wall") {
             return "Treat the user message as an author directive from outside the story. " +
-                "Characters may break the fourth wall and answer the author directly, but must stay in character."
+                "Characters may break the fourth wall and answer the author directly, but must stay in character. " +
+                "Do not write them as merely executing a command: if they act, the action must grow from their own will and feelings."
         }
         if (messageKind.trim() == "narration") {
             return "Treat the user message as an event that already happened in the story; continue from it, " +
@@ -89,7 +92,9 @@ object DialoguePromptRules {
         if (messageKind.trim() == "fourth_wall") {
             return "Reply in the speaking character's own voice. " +
                 "A character may directly address the author, argue, ask why, bargain for a price, or refuse; " +
-                "do not force every character to obey. Use scene narration only when a physical action truly needs to happen."
+                "do not force every character to obey. Even when they do act on the author's instruction, " +
+                "the action must grow from their own inner motive and feelings, not feel like mechanical compliance. " +
+                "Use scene narration only when a physical action truly needs to happen."
         }
         if (isSceneMessageKind(messageKind)) {
             // 旁白输入与 response_count_rule / output_rule 一致：开头必须先接一条场景级旁白。
@@ -368,7 +373,8 @@ object DialoguePromptRules {
         val clean = participants.map { it.trim() }.filter { it.isNotEmpty() }
         if (messageKind.trim() == "fourth_wall") {
             return "The author is speaking directly to the cast from outside the story. " +
-                "Let ${clean.joinToString(", ").ifBlank { "the characters" }} answer in character, and allow resistance, negotiation, or refusal."
+                "Let ${clean.joinToString(", ").ifBlank { "the characters" }} answer in character, and allow resistance, negotiation, or refusal. " +
+                "If they carry out the directive, make it arise from their own motivation rather than obedience."
         }
         if (isSceneMessageKind(messageKind)) {
             val controlled = controlledCharacter.trim()
