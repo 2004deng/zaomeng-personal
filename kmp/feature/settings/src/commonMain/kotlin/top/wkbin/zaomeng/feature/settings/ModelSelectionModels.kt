@@ -1,5 +1,7 @@
 package top.wkbin.zaomeng.feature.settings
 
+import top.wkbin.zaomeng.data.api.ModelChoice
+
 /**
  * 模型选择面板的列表来源：
  * - 已手动拉取过模型时，只显示本次拉取结果（预设列表被覆盖）；

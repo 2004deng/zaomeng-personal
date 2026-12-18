@@ -1,5 +1,8 @@
 package top.wkbin.zaomeng.feature.settings
 
+import top.wkbin.zaomeng.data.api.modelCatalogs
+import top.wkbin.zaomeng.data.api.modelReasoningEfforts
+import top.wkbin.zaomeng.data.api.normalizedReasoningEffort
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse

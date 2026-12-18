@@ -58,6 +58,10 @@ import io.github.suqi8.coui.kmp.icon.extended.Show
 import io.github.suqi8.coui.kmp.overlay.OverlayBottomSheet
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import top.wkbin.zaomeng.data.api.ModelProfileDto
+import top.wkbin.zaomeng.data.api.ModelCatalog
+import top.wkbin.zaomeng.data.api.ModelChoice
+import top.wkbin.zaomeng.data.api.modelCatalogs
+import top.wkbin.zaomeng.data.api.modelReasoningEfforts
 import top.wkbin.zaomeng.platform.ProviderLogoMark
 import top.wkbin.zaomeng.ui.coui.CouiAlertDialog
 import top.wkbin.zaomeng.ui.coui.CouiPage

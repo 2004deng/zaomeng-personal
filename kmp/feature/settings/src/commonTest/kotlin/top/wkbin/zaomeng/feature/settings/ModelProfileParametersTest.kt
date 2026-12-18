@@ -18,6 +18,7 @@ import top.wkbin.zaomeng.data.api.ModelCapabilityReportDto
 import top.wkbin.zaomeng.data.api.ModelConnectionTestDto
 import top.wkbin.zaomeng.data.api.ModelProfileDto
 import top.wkbin.zaomeng.data.api.ModelSettingsDto
+import top.wkbin.zaomeng.data.api.modelReasoningEfforts
 import top.wkbin.zaomeng.data.api.SaveModelSettingsRequest
 import top.wkbin.zaomeng.data.api.TestModelSettingsRequest
 import kotlin.test.AfterTest

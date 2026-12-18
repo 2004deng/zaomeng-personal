@@ -135,6 +135,7 @@ internal fun ChatComposer(
     onInvokePluginAction: (ChatPluginAction) -> Unit,
     onOpenDirector: () -> Unit,
     onOpenModelDialog: () -> Unit,
+    onOpenSceneImage: () -> Unit,
     onSend: () -> Unit,
     onStopGeneration: () -> Unit,
     onToggleContinuousObserve: () -> Unit,
@@ -292,6 +293,19 @@ internal fun ChatComposer(
             }
             item {
                 Button(
+                    onClick = onOpenSceneImage,
+                    enabled = inputEnabled && !state.generatingSceneImage,
+                    modifier = Modifier.height(36.dp),
+                    cornerRadius = 10.dp,
+                    minWidth = ButtonDefaults.MinWidthSmall,
+                    minHeight = 36.dp,
+                    insideMargin = PaddingValues(horizontal = 12.dp),
+                ) {
+                    Text(if (state.generatingSceneImage) "场景图生成中…" else "场景图")
+                }
+            }
+            item {
+                Button(
                     onClick = onOpenModelDialog,
                     enabled = inputEnabled,
                     modifier = Modifier.height(36.dp),
@@ -303,8 +317,9 @@ internal fun ChatComposer(
                     Text(
                         text = state.chatModelLabel.ifBlank { "模型" },
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 132.dp),
+                        modifier = Modifier.widthIn(max = 168.dp),
                     )
                     Spacer(Modifier.size(4.dp))
                     Icon(

@@ -15,9 +15,12 @@ import top.wkbin.zaomeng.data.api.DEFAULT_MODEL_REQUEST_TIMEOUT_SECONDS
 import top.wkbin.zaomeng.data.api.MAX_MODEL_REQUEST_TIMEOUT_SECONDS
 import top.wkbin.zaomeng.data.api.ModelProfileDto
 import top.wkbin.zaomeng.data.api.ModelCapabilityReportDto
+import top.wkbin.zaomeng.data.api.ModelCatalog
 import top.wkbin.zaomeng.data.api.SaveModelSettingsRequest
 import top.wkbin.zaomeng.data.api.TestModelSettingsRequest
+import top.wkbin.zaomeng.data.api.modelCatalogs
 import top.wkbin.zaomeng.data.api.modelRequestConstraints
+import top.wkbin.zaomeng.data.api.normalizedReasoningEffort
 
 data class ModelProfileEditorUiState(
     val loading: Boolean = true,
@@ -495,70 +498,3 @@ private fun editorCatalogFor(provider: String, baseUrl: String, model: String): 
         catalog.models.any { it.id == model } && catalog.provider == provider &&
             catalog.baseUrl.trimEnd('/') == baseUrl.trimEnd('/')
     }
-
-fun modelReasoningEfforts(
-    provider: String,
-    baseUrl: String,
-    model: String,
-): List<String> {
-    val normalizedModel = model.trim().lowercase()
-    if (
-        provider == "openai-compatible" &&
-        normalizedModel.startsWith("step-")
-    ) {
-        return if (normalizedModel.startsWith("step-3.5-flash")) {
-            listOf("auto", "low", "high")
-        } else {
-            listOf("auto", "low", "medium", "high")
-        }
-    }
-    if (baseUrl.contains("token.sensenova.cn", ignoreCase = true)) {
-        // 日日新开放平台：sensenova-* 用 reasoning_effort 控制思考，DeepSeek/GLM 系用 thinking 对象；
-        // glm-5.x 与 deepseek-v4.1-flash 额外支持最强 max 档；kimi-k3 没有可靠的思考档位资料，只提供 auto/off。
-        val efforts = when {
-            normalizedModel.startsWith("kimi-") -> listOf("auto", "off")
-            normalizedModel.startsWith("glm-5.") || normalizedModel.startsWith("deepseek-v4.1-") ->
-                listOf("auto", "off", "low", "medium", "high", "xhigh", "max")
-            else -> listOf("auto", "off", "low", "medium", "high", "xhigh")
-        }
-        return if (modelRequestConstraints(baseUrl, model).thinkingRequired) efforts - "off" else efforts
-    }
-    if (normalizedModel.startsWith("deepseek-v4-")) {
-        return if (baseUrl.contains("api.deepseek.com", ignoreCase = true)) {
-            listOf("auto", "off", "low", "medium", "high", "xhigh")
-        } else {
-            listOf("auto", "low", "medium", "high")
-        }
-    }
-    if (provider in setOf("openai", "openai-compatible")) {
-        if (normalizedModel.startsWith("gpt-5")) {
-            return if (provider == "openai") {
-                listOf("auto", "off", "low", "medium", "high", "xhigh")
-            } else {
-                listOf("auto", "low", "medium", "high")
-            }
-        }
-        if (listOf("o1", "o3", "o4").any(normalizedModel::startsWith)) {
-            return listOf("auto", "low", "medium", "high")
-        }
-    }
-    if (
-        provider == "openai-compatible" &&
-        modelRequestConstraints(baseUrl, model).supportsEnableThinking
-    ) {
-        return listOf("auto", "off")
-    }
-    return listOf("auto")
-}
-
-fun normalizedReasoningEffort(
-    provider: String,
-    baseUrl: String,
-    model: String,
-    current: String,
-): String {
-    val supported = modelReasoningEfforts(provider, baseUrl, model)
-    return current.takeIf(supported::contains)
-        ?: "off".takeIf(supported::contains)
-        ?: "auto"
-}

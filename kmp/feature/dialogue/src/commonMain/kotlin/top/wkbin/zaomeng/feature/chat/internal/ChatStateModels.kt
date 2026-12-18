@@ -156,12 +156,15 @@ data class ChatUiState(
     /** 对话渠道（模型档案）与模型：可从聊天页当前对话切换。 */
     val chatModelDialogVisible: Boolean = false,
     val chatModelSettings: ModelSettingsDto? = null,
-    val chatModelDraft: String = "",
+    /** 模型选择面板当前选中的渠道标签。 */
+    val chatModelSheetProfileId: String = "",
     val chatModelLabel: String = "",
     val chatModelLoading: Boolean = false,
     val chatModelSwitching: Boolean = false,
     val chatModelDiscovering: Boolean = false,
-    val chatModelOptions: List<String> = emptyList(),
+    val chatModelDiscoveringProfileId: String = "",
+    /** 各渠道已拉取的模型列表缓存。 */
+    val chatModelOptionsByProfile: Map<String, List<String>> = emptyMap(),
     val chatModelError: String = "",
     /** 每轮配图字节：key = "$turnId|$version"。 */
     val turnImages: Map<String, ByteArray> = emptyMap(),

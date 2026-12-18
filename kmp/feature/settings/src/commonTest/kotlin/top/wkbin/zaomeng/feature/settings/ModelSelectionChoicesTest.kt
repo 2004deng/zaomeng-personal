@@ -1,5 +1,6 @@
 package top.wkbin.zaomeng.feature.settings
 
+import top.wkbin.zaomeng.data.api.ModelChoice
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse

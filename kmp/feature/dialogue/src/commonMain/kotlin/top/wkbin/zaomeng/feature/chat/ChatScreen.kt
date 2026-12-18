@@ -128,6 +128,7 @@ fun ChatScreen(
     onBack: () -> Unit,
     onOpenBranch: (runId: String, sessionId: String) -> Unit,
     onOpenStoryRecap: () -> Unit,
+    onOpenModelSettings: () -> Unit = {},
     onSelectSession: (String) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -264,6 +265,7 @@ fun ChatScreen(
                                 onInvokePluginAction = viewModel::invokePluginAction,
                                 onOpenDirector = { directorOpen = true },
                                 onOpenModelDialog = viewModel::openChatModelDialog,
+                                onOpenSceneImage = viewModel::openSceneImageDialog,
                                 onSend = viewModel::send,
                                 onStopGeneration = viewModel::stopGeneration,
                                 onToggleContinuousObserve = viewModel::toggleContinuousObserve,
@@ -422,10 +424,14 @@ fun ChatScreen(
         if (state.chatModelDialogVisible) {
             ChatModelDialog(
                 state = state,
-                onDraftChange = viewModel::updateChatModelDraft,
                 onSelectProfile = viewModel::selectChatModelProfile,
                 onDiscoverModels = viewModel::discoverChatModels,
                 onSelectModel = viewModel::saveChatModel,
+                onSelectReasoningEffort = viewModel::selectChatReasoningEffort,
+                onOpenModelSettings = {
+                    viewModel.dismissChatModelDialog()
+                    onOpenModelSettings()
+                },
                 onDismiss = viewModel::dismissChatModelDialog,
             )
         }

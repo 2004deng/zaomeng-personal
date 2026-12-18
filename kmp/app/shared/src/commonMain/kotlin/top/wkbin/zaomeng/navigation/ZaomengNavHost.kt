@@ -352,6 +352,9 @@ fun ZaomengNavHost(
                     onOpenStoryRecap = {
                         backStack.add(StoryRecapDestination(destination.runId, destination.sessionId))
                     },
+                    onOpenModelSettings = {
+                        backStack.add(ModelConfigurationDestination)
+                    },
                     onSelectSession = { newSessionId ->
                         if (newSessionId != destination.sessionId) {
                             // 桌面端主从布局：原地替换当前聊天条目，per-entry ViewModelStore

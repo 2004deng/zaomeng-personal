@@ -130,6 +130,8 @@ class ChatFailedSendTest {
         vm.updateSceneImagePrompt("雨夜旧宅，两个人隔着门槛对望")
         vm.updateSceneImageModel("sensenova-u1.5-lite")
         vm.generateSceneImage()
+        assertFalse(vm.state.value.sceneImageDialogVisible, "开始生成后应立即释放聊天输入区")
+        assertTrue(vm.state.value.generatingSceneImage)
         advanceUntilIdle()
 
         assertEquals("sensenova-u1.5-lite", images.savedModel)
@@ -153,20 +155,43 @@ class ChatFailedSendTest {
         vm.openChatModelDialog()
         advanceUntilIdle()
         assertTrue(vm.state.value.chatModelDialogVisible)
-        assertEquals("渠道A · model-a", vm.state.value.chatModelLabel)
-        assertTrue(vm.state.value.chatModelOptions.contains("model-c"))
+        assertEquals("GLM-5.3 高", vm.state.value.chatModelLabel)
+        assertTrue(vm.state.value.chatModelOptionsByProfile["profile-a"].orEmpty().contains("kimi-k3"))
 
         vm.selectChatModelProfile("profile-b")
         advanceUntilIdle()
         assertEquals("profile-b", models.activeId)
-        assertEquals("渠道B · model-b", vm.state.value.chatModelLabel)
+        assertEquals("日日新 6.8 Flash-Lite 不思考", vm.state.value.chatModelLabel)
 
-        vm.saveChatModel("model-c")
+        vm.saveChatModel("kimi-k3")
         advanceUntilIdle()
-        assertEquals("model-c", models.lastSavedModel)
+        assertEquals("kimi-k3", models.lastSavedModel)
         assertEquals("profile-b", models.lastSavedProfileId)
-        assertEquals("渠道B · model-c", vm.state.value.chatModelLabel)
-        assertFalse(vm.state.value.chatModelDialogVisible)
+        assertEquals("Kimi K3 不思考", vm.state.value.chatModelLabel)
+        assertTrue(vm.state.value.chatModelDialogVisible)
+
+        vm.selectChatReasoningEffort("auto")
+        advanceUntilIdle()
+        assertEquals("auto", models.lastSavedReasoningEffort)
+        assertEquals("Kimi K3 自动", vm.state.value.chatModelLabel)
+    }
+
+    @Test
+    fun `chat model choices hide image-only models and use friendly titles`() {
+        val profile = ModelProfileDto(
+            profileId = "profile-a",
+            name = "渠道A",
+            provider = "openai-compatible",
+            model = "sensenova-6.8-flash-lite",
+            baseUrl = "https://token.sensenova.cn/v1",
+        )
+        val choices = chatModelChoices(
+            profile,
+            listOf("glm-5.3", "kimi-k3", "sensenova-u1.6-lite", "unknown-model"),
+        )
+        assertTrue(choices.any { it.id == "glm-5.3" && it.title == "GLM-5.3" })
+        assertTrue(choices.any { it.id == "unknown-model" && it.title == "unknown-model" })
+        assertFalse(choices.any { it.id == "sensenova-u1.6-lite" })
     }
 
     @Test
@@ -545,8 +570,9 @@ class ChatFailedSendTest {
                 profileId = "profile-a",
                 name = "渠道A",
                 provider = "openai-compatible",
-                model = "model-a",
-                baseUrl = "https://a.example/v1",
+                model = "glm-5.3",
+                baseUrl = "https://token.sensenova.cn/v1",
+                reasoningEffort = "high",
                 configured = true,
                 apiKeyConfigured = true,
             ),
@@ -554,8 +580,8 @@ class ChatFailedSendTest {
                 profileId = "profile-b",
                 name = "渠道B",
                 provider = "openai-compatible",
-                model = "model-b",
-                baseUrl = "https://b.example/v1",
+                model = "sensenova-6.8-flash-lite",
+                baseUrl = "https://token.sensenova.cn/v1",
                 configured = true,
                 apiKeyConfigured = true,
             ),
@@ -563,6 +589,7 @@ class ChatFailedSendTest {
         var activeId: String = "profile-a"
         var lastSavedModel: String = ""
         var lastSavedProfileId: String = ""
+        var lastSavedReasoningEffort: String = ""
 
         private fun settings(): ModelSettingsDto {
             val active = profiles.first { it.profileId == activeId }
@@ -570,6 +597,7 @@ class ChatFailedSendTest {
                 provider = active.provider,
                 model = active.model,
                 baseUrl = active.baseUrl,
+                reasoningEffort = active.reasoningEffort,
                 configured = true,
                 activeProfileId = activeId,
                 profiles = profiles.toList(),
@@ -577,15 +605,21 @@ class ChatFailedSendTest {
         }
 
         override suspend fun discoverModels(request: DiscoverModelsRequest): List<String> =
-            listOf("model-a", "model-b", "model-c")
+            listOf("glm-5.3", "kimi-k3", "sensenova-6.8-flash-lite", "sensenova-u1.6-lite")
 
         override suspend fun getModelSettings(): ModelSettingsDto = settings()
 
         override suspend fun saveModelSettings(request: SaveModelSettingsRequest): ModelSettingsDto {
             lastSavedModel = request.model
             lastSavedProfileId = request.profileId
+            lastSavedReasoningEffort = request.reasoningEffort
             val index = profiles.indexOfFirst { it.profileId == request.profileId }
-            if (index >= 0) profiles[index] = profiles[index].copy(model = request.model)
+            if (index >= 0) {
+                profiles[index] = profiles[index].copy(
+                    model = request.model,
+                    reasoningEffort = request.reasoningEffort,
+                )
+            }
             activeId = request.profileId
             return settings()
         }
