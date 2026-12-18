@@ -107,6 +107,5 @@ dependencies {
     implementation(libs.koin.android)
     implementation(libs.koin.compose)
     implementation(libs.compose.ui.tooling.preview)
-    debugImplementation(libs.compose.ui.tooling)
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 }

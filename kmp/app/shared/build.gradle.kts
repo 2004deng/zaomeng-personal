@@ -73,7 +73,6 @@ kotlin {
         }
         androidMain.dependencies {
             implementation(project(":server"))
-            implementation(libs.compose.ui.tooling)
             implementation(libs.compose.ui.tooling.preview)
             implementation(libs.androidx.core.ktx)
         }
@@ -89,8 +88,4 @@ kotlin {
             implementation(libs.kotlinx.coroutines.test)
         }
     }
-}
-
-dependencies {
-    androidRuntimeClasspath(libs.compose.ui.tooling)
 }
