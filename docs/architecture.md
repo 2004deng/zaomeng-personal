@@ -100,9 +100,13 @@ flowchart LR
 
 输入内容、输入模式、回复节奏与人物代发按 run/session 防抖保存到 `chat_composer_draft/…`（350 ms），首次打开或切换会话时恢复，刷新同一会话不覆盖当前输入。编辑失败消息时把失败内容放回输入框，并保留下一条草稿。草稿为默认值时不写盘，`forgetSession`/`forgetRun` 同时清理。
 
+聊天状态编排按职责拆分：`ChatViewModel` 保留会话加载、输入与对外入口；`ChatModelController` 管理渠道/模型面板，`ChatSceneImageController` 管理场景图和每轮配图，`ChatRecoveryController` 管理发送结果核对。这些控制器通过同一个 `ChatUiState` 更新回调协作，修改时可分别补回归测试。
+
 ## 模型参数与上游兼容
 
 模型档案的 DTO 位于 `core/contracts`，持久化模型位于 `server/storage`；保存、连接测试和能力检测由 `SettingsManagementService` 编排，`ModelProfileEditorViewModel` 传递编辑中的相同参数。模型 Key 继续走安全存储，不进入档案响应。
+
+模型能力判断集中在 [`ModelCapabilityRegistry`](../kmp/core/contracts/src/commonMain/kotlin/top/wkbin/zaomeng/data/api/ModelCapabilities.kt)：思考档位、固定温度、`enable_thinking`、默认 token 参数、原生 JSON 和 stream usage 支持统一从这里解析，设置界面、请求构造和能力探测只消费结果。新增或调整模型时优先修改该注册表与内置目录，不要在调用方按模型名散落判断。
 
 `LlmClient` 的非流式、callback/Flow 流式、连接测试和能力探测共用请求构造。档案温度可选，显式设置时覆盖任务温度，留空沿用任务默认；输出预算取任务预算与档案上限的较小值。Token 参数和单对象 JSON 模式保留服务商自动规则，也可由用户覆盖。NDJSON 不属于单个 JSON 对象，聊天及 NDJSON 探测不会发送 `response_format=json_object`。
 

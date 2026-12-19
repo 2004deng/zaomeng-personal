@@ -22,10 +22,13 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import top.wkbin.zaomeng.data.api.ModelCapabilityReportDto
-import top.wkbin.zaomeng.data.api.modelRequestConstraints
 import top.wkbin.zaomeng.data.api.DEFAULT_MODEL_REQUEST_TIMEOUT_SECONDS
 import top.wkbin.zaomeng.data.api.MAX_MODEL_REQUEST_TIMEOUT_SECONDS
+import top.wkbin.zaomeng.data.api.ModelCapabilityReportDto
+import top.wkbin.zaomeng.data.api.ModelReasoningRequest
+import top.wkbin.zaomeng.data.api.ModelThinkingMode
+import top.wkbin.zaomeng.data.api.modelCapabilities
+import top.wkbin.zaomeng.data.api.modelReasoningRequest
 import top.wkbin.zaomeng.platform.PlatformLog
 import top.wkbin.zaomeng.platform.nowEpochMillis
 import top.wkbin.zaomeng.platform.createHttpClientEngine
@@ -58,104 +61,44 @@ class LlmClient(
 
         /**
          * 对齐 Python _apply_reasoning_controls（llm_client.py:67-115）：请求的 thinking / reasoning_effort 参数
-         * 完全由模型设置的 reasoning_effort 决定（显示开关 enableReasoning 不影响请求，只影响透传）：
-         * - off：DeepSeek v4 直连（api.deepseek.com）→ thinking {"type":"disabled"} 跳过思考（TTFT 最短）；其他模型不发
-         * - auto / 空：什么都不发（DeepSeek 默认推理）
-         * - low/medium/high/xhigh：OpenAI 推理模型发原值；DeepSeek v4 发映射值（medium→low，xhigh→max）；其他模型不发
+         * 完全由模型设置的 reasoning_effort 决定（显示开关 enableReasoning 不影响请求，只影响透传）。
+         * 模型相关映射统一由 [top.wkbin.zaomeng.data.api.ModelCapabilityRegistry] 提供。
          */
         val DISABLED_THINKING: JsonObject = buildJsonObject { put("type", "disabled") }
         private val ENABLED_THINKING: JsonObject = buildJsonObject { put("type", "enabled") }
 
+        private fun reasoningRequestFor(profile: Map<String, String>): ModelReasoningRequest =
+            modelReasoningRequest(
+                provider = profile["provider"].orEmpty(),
+                baseUrl = profile["base_url"].orEmpty(),
+                model = profile["model"].orEmpty(),
+                effort = profile["reasoning_effort"].orEmpty(),
+            )
+
+        private fun ModelReasoningRequest.thinkingJson(): JsonObject? = when (thinkingMode) {
+            ModelThinkingMode.Default -> null
+            ModelThinkingMode.Enabled -> ENABLED_THINKING
+            ModelThinkingMode.Disabled -> DISABLED_THINKING
+        }
+
         /** 解析 thinking / reasoning_effort 请求参数（见 DISABLED_THINKING 注释）。 */
         fun resolveReasoningParams(profile: Map<String, String>): Pair<JsonObject?, String?> {
-            val model = profile["model"]?.trim()?.lowercase().orEmpty()
-            val baseUrl = profile["base_url"]?.trim()?.lowercase().orEmpty()
-            val effort = profile["reasoning_effort"]?.trim()?.lowercase().orEmpty()
-            val isDeepSeekV4 = model.startsWith("deepseek-v4-")
-            val isDeepSeekV4Direct = isDeepSeekV4 && "api.deepseek.com" in baseUrl
-            val isOpenAiReasoning = model.startsWith("gpt-5") ||
-                model.startsWith("o1") || model.startsWith("o3") || model.startsWith("o4")
-            if (modelRequestConstraints(baseUrl, model).thinkingRequired) {
-                // GLM-5.3 拒绝 disabled；旧档案的 off 按模型默认推理处理。
-                val supportedEffort = effort.takeUnless { it.isBlank() || it == "auto" || it == "off" }
-                return ENABLED_THINKING to supportedEffort
-            }
-            if (effort.isEmpty() || effort == "auto") return null to null
-            // 日日新开放平台的参数规则与官方 DeepSeek 端点不同，需先于 DeepSeek 分支处理。
-            if ("token.sensenova.cn" in baseUrl) return senseNovaReasoningParams(model, effort)
-            if (effort == "off") {
-                return when {
-                    isDeepSeekV4Direct -> DISABLED_THINKING to null
-                    isOpenAiReasoning -> null to "none"
-                    else -> null to null
-                }
-            }
-            if (profile["provider"]?.trim()?.equals("openai-compatible", ignoreCase = true) == true && model.startsWith("step-")) {
-                val supported = if (model.startsWith("step-3.5-flash")) setOf("low", "high") else setOf("low", "medium", "high")
-                return null to effort.takeIf(supported::contains)
-            }
-            // low/medium/high/xhigh
-            if (isOpenAiReasoning) return null to effort // OpenAI 推理模型用原值
-            if (isDeepSeekV4) {
-                val deepseekEffort = when (effort) {
-                    "medium" -> "low"
-                    "xhigh" -> "max"
-                    else -> effort // low / high
-                }
-                return null to deepseekEffort
-            }
-            return null to null
+            val request = reasoningRequestFor(profile)
+            return request.thinkingJson() to request.reasoningEffort
         }
 
         /** DashScope hybrid models use enable_thinking; auto preserves the provider default. */
-        fun resolveEnableThinking(profile: Map<String, String>): Boolean? {
-            if (profile["provider"]?.trim()?.equals("openai-compatible", ignoreCase = true) != true ||
-                profile["reasoning_effort"]?.trim()?.equals("off", ignoreCase = true) != true
-            ) return null
-            return false.takeIf {
-                modelRequestConstraints(profile["base_url"].orEmpty(), profile["model"].orEmpty()).supportsEnableThinking
-            }
-        }
-
-        /**
-         * 日日新开放平台（token.sensenova.cn）：
-         * - sensenova-* 发送 reasoning_effort:"none" 请求关闭思考；部分网关仍在正文输出思考；
-         * - GLM-5.3 强制启用思考，由共享模型约束提前处理；其他 DeepSeek / GLM 系沿用 disabled；
-         * - glm-5.x 与 deepseek-v4.1-flash 保留 max；其余模型把 max 收敛为 xhigh，避开 deepseek-v4-flash 对 max 返回 400。
-         */
-        private fun senseNovaReasoningParams(model: String, effort: String): Pair<JsonObject?, String?> {
-            val normalized = model.trim().lowercase()
-            if (normalized.startsWith("sensenova-")) {
-                val value = when (effort) {
-                    "off" -> "none"
-                    "max" -> "xhigh"
-                    else -> effort
-                }
-                return null to value
-            }
-            if (effort == "off") return DISABLED_THINKING to null
-            // glm-5.x 与 deepseek-v4.1-flash 支持最强 max；deepseek-v4-flash 等对 max 返回 400，收敛为 xhigh。
-            val value = if (effort == "max" && (normalized.startsWith("glm-5.") || normalized.startsWith("deepseek-v4.1-"))) {
-                "max"
-            } else if (effort == "max") {
-                "xhigh"
-            } else {
-                effort
-            }
-            return null to value
-        }
+        fun resolveEnableThinking(profile: Map<String, String>): Boolean? =
+            reasoningRequestFor(profile).enableThinking
 
         fun resolveTokenParameter(profile: Map<String, String>, model: String): String {
             val configured = profile["token_parameter"]?.trim()?.lowercase().orEmpty()
             if (configured in setOf("max_tokens", "max_completion_tokens")) return configured
-            val baseUrl = profile["base_url"]?.trim()?.lowercase().orEmpty()
-            // 日日新开放平台的对话文档与示例统一使用 max_tokens。
-            if ("token.sensenova.cn" in baseUrl) return "max_tokens"
-            val normalizedModel = model.trim().lowercase()
-            return if (
-                normalizedModel.startsWith("gpt-5") || normalizedModel.startsWith("o1") ||
-                normalizedModel.startsWith("o3") || normalizedModel.startsWith("o4")
-            ) "max_completion_tokens" else "max_tokens"
+            return modelCapabilities(
+                provider = profile["provider"].orEmpty(),
+                baseUrl = profile["base_url"].orEmpty(),
+                model = model,
+            ).defaultTokenParameter
         }
 
         /** 模型档案里的“最大输出 Token”是硬上限；0/空表示不额外限制。 */
@@ -166,21 +109,21 @@ class LlmClient(
 
         /** 模型固定温度优先；其余模型沿用档案设置、任务值和旧版默认值。 */
         fun resolveRequestTemperature(profile: Map<String, String>, requested: Double?): Double =
-            modelRequestConstraints(profile["base_url"].orEmpty(), profile["model"].orEmpty()).fixedTemperature
+            modelCapabilities(
+                provider = profile["provider"].orEmpty(),
+                baseUrl = profile["base_url"].orEmpty(),
+                model = profile["model"].orEmpty(),
+            ).requestConstraints.fixedTemperature
                 ?: profile["temperature"]?.toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.0..2.0 }
                 ?: requested ?: DEFAULT_TEMPERATURE
 
         internal fun streamUsageOptions(profile: Map<String, String>): StreamOptions? {
-            val provider = profile["provider"]?.trim()?.lowercase().orEmpty()
-            val baseUrl = profile["base_url"]?.trim()?.lowercase().orEmpty()
-            return if (provider == "openai" || provider == "anthropic" ||
-                "api.deepseek.com" in baseUrl || "api.openai.com" in baseUrl || "api.anthropic.com" in baseUrl ||
-                "token.sensenova.cn" in baseUrl
-            ) {
-                StreamOptions(include_usage = true)
-            } else {
-                null
-            }
+            val capabilities = modelCapabilities(
+                provider = profile["provider"].orEmpty(),
+                baseUrl = profile["base_url"].orEmpty(),
+                model = profile["model"].orEmpty(),
+            )
+            return if (capabilities.supportsStreamUsage) StreamOptions(include_usage = true) else null
         }
     }
 
@@ -288,13 +231,12 @@ class LlmClient(
             "json_object" -> return ResponseFormat(type = "json_object")
             "prompt_only" -> return null
         }
-        val baseUrl = profile["base_url"]?.trim()?.lowercase().orEmpty()
-        // DeepSeek V4 官方端点明确支持 Chat Completions JSON Output。
-        // 日日新开放平台的对话模型目录声明支持 json_mode。
-        // 未声明能力的第三方 OpenAI-compatible 服务仍靠提示词约束，避免请求参数不兼容。
-        return if (("api.deepseek.com" in baseUrl && model.startsWith("deepseek-v4-")) ||
-            "token.sensenova.cn" in baseUrl
-        ) {
+        val capabilities = modelCapabilities(
+            provider = profile["provider"].orEmpty(),
+            baseUrl = profile["base_url"].orEmpty(),
+            model = model,
+        )
+        return if (capabilities.supportsNativeJsonObject) {
             ResponseFormat(type = "json_object")
         } else {
             null
@@ -585,20 +527,21 @@ class LlmClient(
         stream: Boolean = false,
         requireJsonObject: Boolean = false,
     ): ChatCompletionRequest {
-        val (thinking, reasoningEffort) = resolveReasoningParams(profile + ("model" to model))
+        val effectiveProfile = profile + ("model" to model)
+        val reasoning = reasoningRequestFor(effectiveProfile)
         val tokenParameter = resolveTokenParameter(profile, model)
         val effectiveMaxTokens = resolveRequestMaxTokens(profile, maxTokens)
         return ChatCompletionRequest(
             model = model,
             messages = messages,
-            temperature = resolveRequestTemperature(profile + ("model" to model), temperature),
+            temperature = resolveRequestTemperature(effectiveProfile, temperature),
             max_tokens = effectiveMaxTokens.takeIf { tokenParameter == "max_tokens" },
             maxCompletionTokens = effectiveMaxTokens.takeIf { tokenParameter == "max_completion_tokens" },
             stream = stream,
             streamOptions = if (stream) streamUsageOptions(profile) else null,
-            thinking = thinking,
-            reasoningEffort = reasoningEffort,
-            enableThinking = resolveEnableThinking(profile + ("model" to model)),
+            thinking = reasoning.thinkingJson(),
+            reasoningEffort = reasoning.reasoningEffort,
+            enableThinking = reasoning.enableThinking,
             responseFormat = nativeJsonResponseFormat(profile, model, requireJsonObject),
         )
     }
@@ -842,15 +785,9 @@ class LlmClient(
             warnings += "response_format=json_object 被接口明确拒绝，将继续依赖提示词约束和校验重试。"
         }
 
-        val normalizedModel = model.trim().lowercase()
-        val isReasoningModel = normalizedModel.startsWith("gpt-5") ||
-            listOf("o1", "o3", "o4", "deepseek-v4-", "deepseek-v4.").any(normalizedModel::startsWith) ||
-            normalizedModel == "deepseek-flash" ||
-            normalizedModel.startsWith("step-3.5-flash") || normalizedModel.startsWith("step-3.7-flash") ||
-            modelRequestConstraints(baseUrl, model).supportsEnableThinking ||
-            ("token.sensenova.cn" in baseUrl.lowercase() &&
-                listOf("sensenova-", "glm-").any(normalizedModel::startsWith))
-        val thinkingRequired = modelRequestConstraints(baseUrl, model).thinkingRequired
+        val capabilities = modelCapabilities(provider, baseUrl, model)
+        val isReasoningModel = capabilities.isReasoningModel
+        val thinkingRequired = capabilities.requestConstraints.thinkingRequired
         val offProfile = workingProfile + ("reasoning_effort" to "off")
         val offControls = resolveReasoningParams(offProfile)
         var reasoningOffSupported = !isReasoningModel

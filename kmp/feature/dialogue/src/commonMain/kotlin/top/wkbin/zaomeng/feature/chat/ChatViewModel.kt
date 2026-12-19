@@ -14,17 +14,9 @@ import top.wkbin.zaomeng.data.PluginRepository
 import top.wkbin.zaomeng.data.SessionRepository
 import top.wkbin.zaomeng.data.api.DialogueMemoryDto
 import top.wkbin.zaomeng.data.api.MemoryQualityReportDto
-import top.wkbin.zaomeng.data.api.DialogueSessionDto
 import top.wkbin.zaomeng.data.api.DialogueStreamEvent
 import top.wkbin.zaomeng.data.api.ChatSearchResultDto
-import top.wkbin.zaomeng.data.api.ImageModelOptionDto
-import top.wkbin.zaomeng.data.api.DiscoverModelsRequest
-import top.wkbin.zaomeng.data.api.ModelProfileDto
-import top.wkbin.zaomeng.data.api.ModelSettingsDto
 import top.wkbin.zaomeng.data.api.ReusableCardDto
-import top.wkbin.zaomeng.data.api.SaveModelSettingsRequest
-import top.wkbin.zaomeng.data.api.modelTitleFor
-import top.wkbin.zaomeng.data.api.normalizedReasoningEffort
 import top.wkbin.zaomeng.data.api.TranscriptItemDto
 import top.wkbin.zaomeng.data.preferences.AppPreferencesRepository
 import top.wkbin.zaomeng.data.preferences.ChatComposerDraft
@@ -47,8 +39,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlin.time.Duration.Companion.nanoseconds
-import kotlin.time.TimeSource
 import top.wkbin.zaomeng.client.platform.clientRandomUuid
 
 class ChatViewModel(
@@ -83,6 +73,15 @@ class ChatViewModel(
         currentState = { state.value },
         updateState = { transform -> mutableState.update(transform) },
     )
+    private val recoveryController = ChatRecoveryController(
+        sessions = sessions,
+        preferencesRepository = preferencesRepository,
+        streamEngine = streamEngine,
+        scope = viewModelScope,
+        currentState = { state.value },
+        updateState = { transform -> mutableState.update(transform) },
+        cancelLoadRequest = { cancelLoadRequest() },
+    )
     private val continuousObserveController = ContinuousObserveController(
         scope = viewModelScope,
         streamEngine = streamEngine,
@@ -92,6 +91,19 @@ class ChatViewModel(
 
     private val factCorrectionsDelegate = ChatFactCorrectionsDelegate(
         dialogue = dialogue,
+        scope = viewModelScope,
+        currentState = { state.value },
+        updateState = { transform -> mutableState.update(transform) },
+    )
+    private val chatModelController = ChatModelController(
+        modelSettings = modelSettings,
+        scope = viewModelScope,
+        currentState = { state.value },
+        updateState = { transform -> mutableState.update(transform) },
+    )
+    private val sceneImageController = ChatSceneImageController(
+        images = images,
+        sessions = sessions,
         scope = viewModelScope,
         currentState = { state.value },
         updateState = { transform -> mutableState.update(transform) },
@@ -113,15 +125,9 @@ class ChatViewModel(
     private var loadRequestId = 0L
     private var earlierRequestId = 0L
     private var searchJob: Job? = null
-    private var recoveryJob: Job? = null
-    private var nextRecoveryRequestId = 0L
-    private var sceneImageJob: Job? = null
-    private var turnImagePollJob: Job? = null
-    private var chatModelDiscoveryRequestId = 0L
-
     init {
         streamEngine.onTurnCommitted = { runId, sessionId, turnId ->
-            handleTurnCommitted(runId, sessionId, turnId)
+            sceneImageController.handleTurnCommitted(runId, sessionId, turnId)
         }
         viewModelScope.launch {
             preferencesRepository.chatDisplayPreferences.collect { preferences ->
@@ -192,7 +198,7 @@ class ChatViewModel(
             streamEngine.cancel()
             stopContinuousObserve()
             searchJob?.cancel()
-            cancelRecoveryRequest()
+            recoveryController.cancel()
             mutableState.value = ChatUiState(
                 runId = normalizedRunId,
                 sessionId = normalizedSessionId,
@@ -212,9 +218,8 @@ class ChatViewModel(
             streamEngine.cancel()
             stopContinuousObserve()
             searchJob?.cancel()
-            cancelRecoveryRequest()
-            turnImagePollJob?.cancel()
-            sceneImageJob?.cancel()
+            recoveryController.cancel()
+            sceneImageController.cancelPending()
         }
         val requestId = ++loadRequestId
         // 刷新会换掉整段 transcript，任何在途的"更早消息"分页结果都必须作废。
@@ -304,7 +309,7 @@ class ChatViewModel(
                         error = "",
                     )
                 }
-                syncSceneImage(normalizedRunId, normalizedSessionId, session)
+                sceneImageController.syncSceneImage(normalizedRunId, normalizedSessionId, session)
                 if (retained != null) reconcileUnknownSend()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -633,7 +638,7 @@ class ChatViewModel(
         val snapshot = state.value
         if (!snapshot.sending || snapshot.failedOperationId.isBlank()) return
         val unpersistedSend = snapshot.draftPersistencePaused
-        cancelRecoveryRequest()
+        recoveryController.cancel()
         streamEngine.cancel()
         if (unpersistedSend) {
             // 发送协程可能在 outbox 落盘前就被取消：这里补写，保证这条消息仍是可重试的持久记录。
@@ -755,361 +760,9 @@ class ChatViewModel(
         }
     }
 
-    fun recoverPending() {
-        val snapshot = state.value
-        if (
-            snapshot.loading ||
-            snapshot.sending ||
-            snapshot.recovering ||
-            snapshot.session == null ||
-            snapshot.session.status == "ready"
-        ) {
-            return
-        }
+    fun recoverPending() = recoveryController.recoverPending()
 
-        cancelLoadRequest()
-        cancelRecoveryRequest()
-        val requestId = ++nextRecoveryRequestId
-        recoveryJob = viewModelScope.launch {
-            updateRecoveryState(requestId, snapshot) {
-                it.copy(refreshing = false, recovering = true, error = "")
-            }
-            try {
-                val recovered = sessions.recoverSession(
-                    snapshot.runId,
-                    snapshot.sessionId,
-                    force = true,
-                )
-                if (snapshot.retainedSend != null) {
-                    updateRecoveryState(requestId, snapshot) { it.copy(
-                        recovering = false,
-                        session = recovered.copy(transcript = recovered.transcript.ifEmpty { it.session?.transcript.orEmpty() }),
-                        sendOutcomeUnknown = true,
-                        pendingUserMessage = it.pendingUserMessage?.copy(status = PendingUserMessageStatus.OutcomeUnknown),
-                    ) }
-                    reconcileUnknownSend()
-                    return@launch
-                }
-                val baseline = snapshot.sendBaselineTranscript ?: snapshot.session?.transcript.orEmpty()
-                val baselineCount = snapshot.session.transcriptCount
-                val committedAppend = if (snapshot.sendBaselineTranscript != null) {
-                    // recover 返回全量 transcript：以权威 count（发送前）判断是否新增
-                    if (recovered.status == "ready" && recovered.transcript.size > baselineCount) {
-                        committedAppend(baselineCount, recovered.transcript)
-                    } else {
-                        emptyList()
-                    }
-                } else {
-                    emptyList()
-                }
-                val responseWasCommitted = committedAppend.isNotEmpty()
-                val resolved = recovered.status == "ready"
-                if (responseWasCommitted) preferencesRepository.removePendingChatSend(snapshot.runId, snapshot.sessionId, snapshot.failedOperationId)
-                updateRecoveryState(requestId, snapshot) {
-                    it.copy(
-                        recovering = false,
-                        session = recovered.copy(
-                            transcript = if (recovered.transcript.isNotEmpty()) {
-                                recovered.transcript
-                            } else {
-                                mergeTranscript(baseline, committedAppend)
-                            },
-                            transcriptCount = recovered.transcriptCount,
-                        ),
-                        draftPersistencePaused = false,
-                        sendOutcomeUnknown = snapshot.sendOutcomeUnknown && !resolved,
-                        sendBaselineTranscript = if (resolved) null else it.sendBaselineTranscript,
-                        // 未提交时保留失败操作标识：气泡已经显示为"可重试"，
-                        // 清空它会让重试/编辑按钮点击后静默无反应。
-                        failedOperationId = if (resolved && responseWasCommitted) "" else it.failedOperationId,
-                        retainedSend = if (resolved && responseWasCommitted) null else it.retainedSend,
-                        failedMessage = if (resolved && responseWasCommitted) "" else it.failedMessage,
-                        failedSpeakerOverride = if (resolved && responseWasCommitted) "" else it.failedSpeakerOverride,
-                        pendingUserMessage = when {
-                            responseWasCommitted -> null
-                            resolved -> it.pendingUserMessage?.copy(
-                                status = PendingUserMessageStatus.Failed,
-                                statusText = "本地未发现回复，可安全重试",
-                                retryable = true,
-                            )
-                            else -> it.pendingUserMessage
-                        },
-                        error = if (responseWasCommitted) {
-                            "已从本地恢复上一次发送的回复。"
-                        } else {
-                            ""
-                        },
-                    )
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                updateRecoveryState(requestId, snapshot) {
-                    it.copy(
-                        recovering = false,
-                        error = error.readableMessage("会话恢复失败，请稍后重试。"),
-                    )
-                }
-            }
-        }
-    }
-
-    fun reconcileUnknownSend() {
-        val snapshot = state.value
-        if (
-            !snapshot.sendOutcomeUnknown ||
-            snapshot.loading ||
-            snapshot.sending ||
-            snapshot.recovering
-        ) {
-            return
-        }
-
-        cancelLoadRequest()
-        cancelRecoveryRequest()
-        val requestId = ++nextRecoveryRequestId
-        recoveryJob = viewModelScope.launch {
-            updateRecoveryState(requestId, snapshot) {
-                it.copy(refreshing = false, recovering = true, error = "")
-            }
-            try {
-                val operation = if (snapshot.failedOperationId.isNotBlank()) {
-                    try {
-                        sessions.getSessionOperation(
-                            snapshot.runId,
-                            snapshot.sessionId,
-                            snapshot.failedOperationId,
-                        )
-                    } catch (error: ApiRequestException) {
-                        if (error.statusCode == 404) null else throw error
-                    }
-                } else {
-                    null
-                }
-                val baseline = snapshot.sendBaselineTranscript ?: snapshot.session?.transcript.orEmpty()
-                if (operation?.status == "completed" && operation.session != null) {
-                    val completedSession = requireNotNull(operation.session)
-                    val baseMismatch = operation.baseRevision != 0L &&
-                        operation.baseRevision != snapshot.session?.revision
-                    val needsResync = baseMismatch ||
-                        operation.committedRevision?.let { it != completedSession.revision } == true
-                    val restored = if (needsResync) {
-                        val tail = sessions.listSessionMessages(
-                            snapshot.runId,
-                            snapshot.sessionId,
-                            offset = 0,
-                            limit = baseline.size.coerceIn(100, 500),
-                            order = "desc",
-                            expectedRevision = completedSession.revision,
-                        )
-                        completedSession.copy(
-                            transcript = tail.items.asReversed(),
-                            transcriptCount = tail.total,
-                            revision = tail.revision,
-                        )
-                    } else {
-                        completedSession.copy(
-                            transcript = mergeTranscript(baseline, operation.appendedTranscript),
-                            transcriptCount = operation.transcriptCount,
-                        )
-                    }
-                    preferencesRepository.removePendingChatSend(snapshot.runId, snapshot.sessionId, snapshot.failedOperationId)
-                    updateRecoveryState(requestId, snapshot) {
-                        it.copy(
-                            recovering = false,
-                            session = restored,
-                            earlierNextOffset = restored.transcript.size.takeIf { size -> size < restored.transcriptCount },
-                            draftPersistencePaused = false,
-                            sendOutcomeUnknown = false,
-                            sendBaselineTranscript = null,
-                            failedOperationId = "",
-                            retainedSend = null,
-                            failedMessage = "",
-                            failedSpeakerOverride = "",
-                            pendingUserMessage = null,
-                            error = "已从本地恢复上一次发送的回复。",
-                        )
-                    }
-                    return@launch
-                }
-                if (operation?.status == "failed") {
-                    val refreshed = sessions.getSession(snapshot.runId, snapshot.sessionId, includeTranscript = false)
-                    val baseMismatch = operation.baseRevision != 0L &&
-                        operation.baseRevision != snapshot.session?.revision
-                    val restored = if (baseMismatch) {
-                        val tail = sessions.listSessionMessages(
-                            snapshot.runId,
-                            snapshot.sessionId,
-                            offset = 0,
-                            limit = baseline.size.coerceIn(100, 500),
-                            order = "desc",
-                            expectedRevision = refreshed.revision,
-                        )
-                        refreshed.copy(
-                            transcript = tail.items.asReversed(),
-                            transcriptCount = tail.total,
-                            revision = tail.revision,
-                        )
-                    } else {
-                        refreshed.copy(transcript = baseline)
-                    }
-                    updateRecoveryState(requestId, snapshot) {
-                        it.copy(
-                            recovering = false,
-                            session = restored,
-                            sendOutcomeUnknown = false,
-                            sendBaselineTranscript = null,
-                            pendingUserMessage = it.pendingUserMessage?.copy(
-                                status = PendingUserMessageStatus.Failed,
-                                statusText = operation.failureMessage,
-                                retryable = operation.retryable,
-                            ),
-                            error = operation.failureMessage.ifBlank { "这次发送失败，可以重试。" },
-                        )
-                    }
-                    return@launch
-                }
-                if (operation != null) {
-                    val retained = snapshot.retainedSend
-                    if (retained != null) {
-                        updateRecoveryState(requestId, snapshot) { current ->
-                            current.copy(
-                                recovering = false,
-                                sendOutcomeUnknown = false,
-                                pendingUserMessage = current.pendingUserMessage?.copy(
-                                    status = PendingUserMessageStatus.Sending,
-                                    statusText = "正在恢复同一次发送",
-                                    retryable = false,
-                                ),
-                                error = "正在恢复上一条发送，不会重复生成。",
-                            )
-                        }
-                        val replaySnapshot = state.value
-                        streamEngine.start(
-                            snapshot = replaySnapshot,
-                            message = retained.message,
-                            messageKind = retained.messageKind,
-                            speakerOverride = retained.speakerOverride,
-                            operationId = retained.operationId,
-                            suppressTranscriptMessage = retained.suppressTranscriptMessage,
-                        )
-                    } else {
-                        updateRecoveryState(requestId, snapshot) { current ->
-                            current.copy(
-                                recovering = false,
-                                sendOutcomeUnknown = true,
-                                pendingUserMessage = current.pendingUserMessage?.copy(
-                                    statusText = "这轮仍在处理中，可以稍后再次核对。",
-                                ),
-                                error = "这轮仍在处理中，可以稍后核对或恢复会话。",
-                            )
-                        }
-                    }
-                    return@launch
-                }
-                val refreshed = sessions.getSession(
-                    snapshot.runId,
-                    snapshot.sessionId,
-                    includeTranscript = false,
-                )
-                val retained = snapshot.retainedSend
-                if (retained != null) {
-                    val unchanged = refreshed.status == "ready" && (
-                        if (retained.baselineRevision != 0L) refreshed.revision == retained.baselineRevision
-                        else refreshed.transcriptCount == retained.baselineCount
-                    )
-                    updateRecoveryState(requestId, snapshot) { it.copy(
-                        recovering = false,
-                        session = refreshed.copy(transcript = it.session?.transcript.orEmpty()),
-                        sendOutcomeUnknown = !unchanged,
-                        pendingUserMessage = it.pendingUserMessage?.copy(
-                            status = if (unchanged) PendingUserMessageStatus.Failed else PendingUserMessageStatus.OutcomeUnknown,
-                            statusText = if (unchanged) "本次发送尚未提交，可以重新发送或删除" else "未找到本次回执，结果仍需核对；内容已保留",
-                            retryable = unchanged,
-                        ),
-                        error = if (unchanged) "" else "发送结果尚未确认，请稍后核对。",
-                    ) }
-                    return@launch
-                }
-                val baselineCount = snapshot.session?.transcriptCount ?: baseline.size
-                val committedAppend = if (snapshot.sendBaselineTranscript != null) {
-                    streamEngine.resolveCommittedAppend(
-                        runId = snapshot.runId,
-                        sessionId = snapshot.sessionId,
-                        baselineCount = baselineCount,
-                        current = refreshed,
-                    )
-                } else {
-                    emptyList()
-                }
-                val responseWasCommitted = refreshed.status == "ready" && committedAppend.isNotEmpty()
-                val resolved = refreshed.status == "ready"
-                val restored = if (responseWasCommitted || refreshed.revision != snapshot.session?.revision) {
-                    val tail = sessions.listSessionMessages(
-                        snapshot.runId,
-                        snapshot.sessionId,
-                        offset = 0,
-                        limit = baseline.size.coerceIn(100, 500),
-                        order = "desc",
-                        expectedRevision = refreshed.revision,
-                    )
-                    refreshed.copy(
-                        transcript = tail.items.asReversed(),
-                        transcriptCount = tail.total,
-                        revision = tail.revision,
-                    )
-                } else {
-                    refreshed.copy(
-                        transcript = if (refreshed.transcript.isNotEmpty()) {
-                            refreshed.transcript
-                        } else {
-                            mergeTranscript(baseline, committedAppend)
-                        },
-                        transcriptCount = refreshed.transcriptCount,
-                    )
-                }
-                updateRecoveryState(requestId, snapshot) {
-                    it.copy(
-                        recovering = false,
-                        session = restored,
-                        earlierNextOffset = restored.transcript.size.takeIf { size -> size < restored.transcriptCount },
-                        draftPersistencePaused = false,
-                        sendOutcomeUnknown = !resolved,
-                        sendBaselineTranscript = if (resolved) null else it.sendBaselineTranscript,
-                        failedOperationId = if (responseWasCommitted) "" else it.failedOperationId,
-                        failedMessage = if (responseWasCommitted) "" else it.failedMessage,
-                        failedSpeakerOverride = if (responseWasCommitted) "" else it.failedSpeakerOverride,
-                        pendingUserMessage = when {
-                            responseWasCommitted -> null
-                            resolved -> it.pendingUserMessage?.copy(
-                                status = PendingUserMessageStatus.Failed,
-                                statusText = "本地未发现回复，可安全重试",
-                                retryable = true,
-                            )
-                            else -> it.pendingUserMessage
-                        },
-                        error = when {
-                            responseWasCommitted -> "已从本地恢复上一次发送的回复。"
-                            resolved -> "本地没有发现新回复，可以安全重试同一次发送。"
-                            else -> "这轮仍在处理中，可以稍后核对或恢复会话。"
-                        },
-                    )
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                updateRecoveryState(requestId, snapshot) {
-                    it.copy(
-                        recovering = false,
-                        pendingUserMessage = it.pendingUserMessage?.copy(
-                            statusText = "暂时无法核对，点击此处重试；消息仍已保留。",
-                        ),
-                        error = error.readableMessage("暂时无法核对发送结果，请稍后重试。"),
-                    )
-                }
-            }
-        }
-    }
+    fun reconcileUnknownSend() = recoveryController.reconcileUnknownSend()
 
     fun loadSceneCards() = toolsDelegate.loadSceneCards()
 
@@ -1162,533 +815,42 @@ class ChatViewModel(
     fun setImagePolicy(policy: String) = toolsDelegate.setImagePolicy(policy)
 
     /** 刷新当前生效的对话渠道（模型档案）与模型，用于聊天页标签和模型面板。 */
-    fun refreshChatModelSettings() {
-        val repository = modelSettings ?: return
-        if (state.value.chatModelLoading) return
-        mutableState.update { it.copy(chatModelLoading = true, chatModelError = "") }
-        viewModelScope.launch {
-            try {
-                val settings = repository.getModelSettings()
-                val selected = state.value.chatModelSheetProfileId
-                    .takeIf { id -> settings.profiles.any { it.profileId == id } }
-                    ?: settings.activeProfileId.takeIf { id -> settings.profiles.any { it.profileId == id } }
-                    ?: settings.profiles.firstOrNull()?.profileId.orEmpty()
-                mutableState.update { current ->
-                    current.copy(
-                        chatModelLoading = false,
-                        chatModelSettings = settings,
-                        chatModelSheetProfileId = selected,
-                        chatModelLabel = chatModelLabel(settings),
-                    )
-                }
-                if (state.value.chatModelDialogVisible) discoverChatModels(selected)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                mutableState.update { current ->
-                    current.copy(
-                        chatModelLoading = false,
-                        chatModelError = if (current.chatModelDialogVisible) {
-                            error.readableMessage("读取模型设置失败。")
-                        } else {
-                            current.chatModelError
-                        },
-                    )
-                }
-            }
-        }
-    }
+    fun refreshChatModelSettings() = chatModelController.refreshSettings()
 
-    fun openChatModelDialog() {
-        if (state.value.session == null) return
-        val settings = state.value.chatModelSettings
-        val initialProfile = settings?.activeProfileId
-            ?.takeIf { id -> settings.profiles.any { it.profileId == id } }
-            ?: settings?.profiles?.firstOrNull()?.profileId
-            ?: state.value.chatModelSheetProfileId
-        mutableState.update {
-            it.copy(
-                chatModelDialogVisible = true,
-                chatModelSheetProfileId = initialProfile,
-                chatModelError = "",
-            )
-        }
-        if (modelSettings == null) {
-            mutableState.update { it.copy(chatModelError = "模型设置不可用。") }
-            return
-        }
-        if (!state.value.chatModelLoading) refreshChatModelSettings()
-    }
+    fun openChatModelDialog() = chatModelController.openDialog()
 
-    fun dismissChatModelDialog() {
-        if (state.value.chatModelSwitching) return
-        chatModelDiscoveryRequestId += 1
-        mutableState.update {
-            it.copy(
-                chatModelDialogVisible = false,
-                chatModelError = "",
-                chatModelDiscovering = false,
-                chatModelDiscoveringProfileId = "",
-            )
-        }
-    }
+    fun dismissChatModelDialog() = chatModelController.dismissDialog()
 
     /** 切换盘里的渠道标签：激活该档案并拉取它的模型列表。 */
-    fun selectChatModelProfile(profileId: String) {
-        val repository = modelSettings ?: return
-        val snapshot = state.value
-        if (snapshot.chatModelSwitching) return
-        val settings = snapshot.chatModelSettings ?: return
-        if (settings.profiles.none { it.profileId == profileId }) return
-        if (profileId == settings.activeProfileId) {
-            mutableState.update { it.copy(chatModelSheetProfileId = profileId, chatModelError = "") }
-            if (snapshot.chatModelOptionsByProfile[profileId] == null) discoverChatModels(profileId)
-            return
-        }
-        chatModelDiscoveryRequestId += 1
-        mutableState.update {
-            it.copy(
-                chatModelSwitching = true,
-                chatModelError = "",
-                chatModelDiscovering = false,
-                chatModelDiscoveringProfileId = "",
-            )
-        }
-        viewModelScope.launch {
-            try {
-                val saved = repository.activateModelProfile(profileId)
-                mutableState.update { current ->
-                    current.copy(
-                        chatModelSwitching = false,
-                        chatModelSettings = saved,
-                        chatModelSheetProfileId = profileId,
-                        chatModelLabel = chatModelLabel(saved),
-                    )
-                }
-                if (state.value.chatModelDialogVisible) discoverChatModels(profileId)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                mutableState.update {
-                    it.copy(
-                        chatModelSwitching = false,
-                        chatModelError = error.readableMessage("切换模型渠道失败。"),
-                    )
-                }
-            }
-        }
-    }
+    fun selectChatModelProfile(profileId: String) = chatModelController.selectProfile(profileId)
 
     /** 拉取某个渠道的模型候选；默认拉当前抽屉标签对应的渠道。 */
-    fun discoverChatModels(profileId: String? = null) {
-        val repository = modelSettings ?: return
-        val snapshot = state.value
-        val settings = snapshot.chatModelSettings ?: return
-        val targetId = profileId?.takeIf { id -> settings.profiles.any { it.profileId == id } }
-            ?: snapshot.chatModelSheetProfileId.takeIf(String::isNotBlank)
-            ?: settings.activeProfileId
-        val profile = settings.profiles.firstOrNull { it.profileId == targetId } ?: return
-        val requestId = ++chatModelDiscoveryRequestId
-        mutableState.update {
-            it.copy(
-                chatModelDiscovering = true,
-                chatModelDiscoveringProfileId = profile.profileId,
-                chatModelError = "",
-            )
-        }
-        viewModelScope.launch {
-            try {
-                val models = repository.discoverModels(
-                    DiscoverModelsRequest(baseUrl = profile.baseUrl, profileId = profile.profileId),
-                )
-                if (requestId != chatModelDiscoveryRequestId) return@launch
-                mutableState.update { current ->
-                    current.copy(
-                        chatModelDiscovering = false,
-                        chatModelDiscoveringProfileId = "",
-                        chatModelOptionsByProfile = current.chatModelOptionsByProfile +
-                            (profile.profileId to models),
-                    )
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                if (requestId != chatModelDiscoveryRequestId) return@launch
-                mutableState.update {
-                    it.copy(
-                        chatModelDiscovering = false,
-                        chatModelDiscoveringProfileId = "",
-                        chatModelError = error.readableMessage("拉取模型列表失败。"),
-                    )
-                }
-            }
-        }
-    }
+    fun discoverChatModels(profileId: String? = null) = chatModelController.discoverModels(profileId)
 
     /** 在当前渠道里点选模型；立即保存并生效。 */
-    fun saveChatModel(model: String) {
-        val repository = modelSettings ?: return
-        val normalized = model.trim()
-        val snapshot = state.value
-        if (snapshot.chatModelSwitching) return
-        if (normalized.isEmpty()) {
-            mutableState.update { it.copy(chatModelError = "模型名称不能为空。") }
-            return
-        }
-        val settings = snapshot.chatModelSettings ?: return
-        val profile = settings.profiles.firstOrNull { it.profileId == snapshot.chatModelSheetProfileId }
-            ?: settings.profiles.firstOrNull { it.profileId == settings.activeProfileId }
-            ?: return
-        if (profile.profileId == settings.activeProfileId && normalized == profile.model) return
-        val effort = normalizedReasoningEffort(
-            profile.provider,
-            profile.baseUrl,
-            normalized,
-            profile.reasoningEffort,
-        )
-        mutableState.update { it.copy(chatModelSwitching = true, chatModelError = "") }
-        viewModelScope.launch {
-            try {
-                val saved = repository.saveModelSettings(chatModelSaveRequest(profile, normalized, effort))
-                mutableState.update { current ->
-                    current.copy(
-                        chatModelSwitching = false,
-                        chatModelSettings = saved,
-                        chatModelSheetProfileId = profile.profileId,
-                        chatModelLabel = chatModelLabel(saved),
-                        chatModelError = "",
-                    )
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                mutableState.update {
-                    it.copy(
-                        chatModelSwitching = false,
-                        chatModelError = error.readableMessage("切换模型失败。"),
-                    )
-                }
-            }
-        }
-    }
+    fun saveChatModel(model: String) = chatModelController.saveModel(model)
 
     /** 调整当前渠道的思考深度，立即保存并生效。 */
-    fun selectChatReasoningEffort(effort: String) {
-        val repository = modelSettings ?: return
-        val snapshot = state.value
-        if (snapshot.chatModelSwitching) return
-        val settings = snapshot.chatModelSettings ?: return
-        val profile = settings.profiles.firstOrNull { it.profileId == snapshot.chatModelSheetProfileId }
-            ?: settings.profiles.firstOrNull { it.profileId == settings.activeProfileId }
-            ?: return
-        val normalized = normalizedReasoningEffort(
-            profile.provider,
-            profile.baseUrl,
-            profile.model,
-            effort,
-        )
-        if (profile.profileId == settings.activeProfileId && normalized == profile.reasoningEffort) return
-        mutableState.update { it.copy(chatModelSwitching = true, chatModelError = "") }
-        viewModelScope.launch {
-            try {
-                val saved = repository.saveModelSettings(
-                    chatModelSaveRequest(profile, profile.model, normalized),
-                )
-                mutableState.update { current ->
-                    current.copy(
-                        chatModelSwitching = false,
-                        chatModelSettings = saved,
-                        chatModelSheetProfileId = profile.profileId,
-                        chatModelLabel = chatModelLabel(saved),
-                        chatModelError = "",
-                    )
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                mutableState.update {
-                    it.copy(
-                        chatModelSwitching = false,
-                        chatModelError = error.readableMessage("切换思考深度失败。"),
-                    )
-                }
-            }
-        }
-    }
-
-    private fun chatModelSaveRequest(
-        profile: ModelProfileDto,
-        model: String,
-        reasoningEffort: String,
-    ): SaveModelSettingsRequest = SaveModelSettingsRequest(
-        provider = profile.provider,
-        model = model,
-        baseUrl = profile.baseUrl,
-        maxTokens = profile.maxTokens,
-        temperature = profile.temperature,
-        reasoningEffort = reasoningEffort,
-        tokenParameter = profile.tokenParameter,
-        responseFormatMode = profile.responseFormatMode,
-        profileId = profile.profileId,
-        profileName = profile.name,
-        createProfile = false,
-        activateProfile = true,
-        requestTimeoutSeconds = profile.requestTimeoutSeconds,
-    )
-
-    private fun chatModelLabel(settings: ModelSettingsDto): String {
-        val active = settings.profiles.firstOrNull { it.profileId == settings.activeProfileId }
-        val model = settings.model.ifBlank { active?.model.orEmpty() }
-        if (model.isBlank()) return ""
-        val provider = active?.provider ?: settings.provider
-        val baseUrl = active?.baseUrl ?: settings.baseUrl
-        val title = modelTitleFor(provider, baseUrl, model)
-        val effort = active?.reasoningEffort ?: settings.reasoningEffort
-        return listOf(title, reasoningEffortDisplayLabel(effort))
-            .filter { it.isNotBlank() }
-            .joinToString(" ")
-    }
+    fun selectChatReasoningEffort(effort: String) = chatModelController.selectReasoningEffort(effort)
 
     /** 打开场景图设置：可填画面描述、切换生图模型后再生成。 */
-    fun openSceneImageDialog() {
-        val snapshot = state.value
-        if (snapshot.session == null) return
-        val repository = images ?: return
-        if (snapshot.sceneImageDialogVisible) return
-        mutableState.update { it.copy(sceneImageDialogVisible = true, sceneImageError = "") }
-        if (snapshot.sceneImageModel.isBlank()) {
-            viewModelScope.launch {
-                try {
-                    val model = repository.getImageModel().model
-                    updateIfCurrent(snapshot.runId, snapshot.sessionId) { current ->
-                        if (current.sceneImageModel.isBlank()) current.copy(sceneImageModel = model) else current
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Throwable) {
-                    updateIfCurrent(snapshot.runId, snapshot.sessionId) { current ->
-                        if (current.sceneImageDialogVisible) {
-                            current.copy(sceneImageError = error.readableMessage("读取生图模型失败。"))
-                        } else {
-                            current
-                        }
-                    }
-                }
-            }
-        }
-        loadSceneImageModels()
-    }
+    fun openSceneImageDialog() = sceneImageController.openDialog()
 
-    fun updateSceneImagePrompt(value: String) {
-        mutableState.update { it.copy(sceneImagePromptDraft = value) }
-    }
+    fun updateSceneImagePrompt(value: String) = sceneImageController.updatePrompt(value)
 
-    fun updateSceneImageModel(value: String) {
-        mutableState.update { it.copy(sceneImageModel = value) }
-    }
+    fun updateSceneImageModel(value: String) = sceneImageController.updateModel(value)
 
     /** 拉取生图模型候选：内置推荐在前，接口返回的在后。 */
-    fun loadSceneImageModels() {
-        val snapshot = state.value
-        val repository = images ?: return
-        if (snapshot.loadingSceneImageModels) return
-        mutableState.update { it.copy(loadingSceneImageModels = true, sceneImageError = "") }
-        viewModelScope.launch {
-            try {
-                val result = repository.listImageModels()
-                val options = result.recommended + result.models.map {
-                    ImageModelOptionDto(id = it, label = it, note = "")
-                }
-                updateIfCurrent(snapshot.runId, snapshot.sessionId) { current ->
-                    current.copy(
-                        loadingSceneImageModels = false,
-                        sceneImageModelOptions = options,
-                        sceneImageModelNotice = result.notice,
-                    )
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                updateIfCurrent(snapshot.runId, snapshot.sessionId) { current ->
-                    current.copy(
-                        loadingSceneImageModels = false,
-                        sceneImageError = error.readableMessage("拉取生图模型失败。"),
-                    )
-                }
-            }
-        }
-    }
+    fun loadSceneImageModels() = sceneImageController.loadModels()
 
-    fun dismissSceneImageDialog() {
-        if (state.value.generatingSceneImage) return
-        mutableState.update { it.copy(sceneImageDialogVisible = false, sceneImageError = "") }
-    }
+    fun dismissSceneImageDialog() = sceneImageController.dismissDialog()
 
     /** 用对话框里的描述和模型重新生成当前会话的场景图。 */
-    fun generateSceneImage() {
-        val snapshot = state.value
-        if (snapshot.session == null) return
-        val repository = images ?: return
-        if (snapshot.generatingSceneImage) return
-        val prompt = snapshot.sceneImagePromptDraft
-        val model = snapshot.sceneImageModel.trim()
-        mutableState.update {
-            it.copy(
-                generatingSceneImage = true,
-                sceneImageDialogVisible = false,
-                sceneImageError = "",
-                error = "",
-                notice = "",
-            )
-        }
-        viewModelScope.launch {
-            try {
-                if (model.isNotBlank()) {
-                    repository.saveImageModel(model)
-                }
-                val asset = repository.generate(
-                    runId = snapshot.runId,
-                    kind = "session",
-                    id = snapshot.sessionId,
-                    prompt = prompt,
-                )
-                val bytes = repository.loadImage(snapshot.runId, "session", snapshot.sessionId, asset.version)
-                updateIfCurrent(snapshot.runId, snapshot.sessionId) { current ->
-                    current.copy(
-                        generatingSceneImage = false,
-                        sceneImage = bytes,
-                        sceneImageVersion = asset.version,
-                        session = current.session?.copy(sceneImageVersion = asset.version) ?: current.session,
-                        sceneImageDialogVisible = false,
-                        sceneImageError = "",
-                        notice = "场景图已更新。",
-                    )
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                val message = error.readableMessage("生成场景图失败。")
-                updateIfCurrent(snapshot.runId, snapshot.sessionId) { current ->
-                    current.copy(
-                        generatingSceneImage = false,
-                        sceneImageError = message,
-                        error = message,
-                    )
-                }
-            }
-        }
-    }
+    fun generateSceneImage() = sceneImageController.generate()
 
     /** 由聊天记录按需拉取某轮配图（加载过后由状态缓存）。 */
-    fun requestTurnImage(turnId: String, version: String) {
-        val snapshot = state.value
-        if (turnId.isBlank() || version.isBlank()) return
-        loadTurnImage(snapshot.runId, snapshot.sessionId, turnId, version)
-    }
-
-    private fun syncSceneImage(runId: String, sessionId: String, session: DialogueSessionDto) {
-        val version = session.sceneImageVersion
-        val repository = images
-        if (version.isBlank()) {
-            if (state.value.sceneImage != null || state.value.sceneImageVersion.isNotBlank()) {
-                mutableState.update { current ->
-                    if (current.runId == runId && current.sessionId == sessionId) {
-                        current.copy(sceneImage = null, sceneImageVersion = "")
-                    } else {
-                        current
-                    }
-                }
-            }
-            return
-        }
-        if (state.value.sceneImageVersion == version && state.value.sceneImage != null) return
-        if (repository == null) return
-        sceneImageJob?.cancel()
-        sceneImageJob = viewModelScope.launch {
-            val bytes = runCatching {
-                repository.loadImage(runId, "session", sessionId, version)
-            }.getOrNull()
-            if (bytes == null) return@launch
-            updateIfCurrent(runId, sessionId) { current ->
-                current.copy(sceneImage = bytes, sceneImageVersion = version)
-            }
-        }
-    }
-
-    private fun handleTurnCommitted(runId: String, sessionId: String, turnId: String) {
-        val snapshot = state.value
-        if (snapshot.runId != runId || snapshot.sessionId != sessionId) return
-        val session = snapshot.session ?: return
-        val existing = session.turnImageVersions[turnId].orEmpty()
-        if (existing.isNotBlank()) {
-            loadTurnImage(runId, sessionId, turnId, existing)
-            return
-        }
-        if (session.effectiveImagePolicy != "turn") return
-        turnImagePollJob?.cancel()
-        turnImagePollJob = viewModelScope.launch {
-            repeat(TURN_IMAGE_POLL_ATTEMPTS) {
-                delay(TURN_IMAGE_POLL_INTERVAL_MS)
-                val refreshed = try {
-                    sessions.getSession(runId, sessionId, includeTranscript = false)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Throwable) {
-                    null
-                } ?: return@repeat
-                if (state.value.runId != runId || state.value.sessionId != sessionId) return@launch
-                val version = refreshed.turnImageVersions[turnId].orEmpty()
-                if (version.isNotBlank()) {
-                    updateIfCurrent(runId, sessionId) { current ->
-                        current.copy(
-                            session = current.session?.copy(
-                                imagePolicy = refreshed.imagePolicy,
-                                effectiveImagePolicy = refreshed.effectiveImagePolicy,
-                                sceneImageVersion = refreshed.sceneImageVersion,
-                                turnImageVersions = refreshed.turnImageVersions,
-                            ) ?: current.session,
-                        )
-                    }
-                    loadTurnImage(runId, sessionId, turnId, version)
-                    return@launch
-                }
-                if (refreshed.effectiveImagePolicy != "turn") return@launch
-            }
-        }
-    }
-
-    private fun loadTurnImage(runId: String, sessionId: String, turnId: String, version: String) {
-        val repository = images ?: return
-        val key = "$turnId|$version"
-        val snapshot = state.value
-        if (snapshot.runId != runId || snapshot.sessionId != sessionId) return
-        if (snapshot.turnImages.containsKey(key) || key in snapshot.loadingTurnImages) return
-        mutableState.update { current ->
-            if (current.runId != runId || current.sessionId != sessionId) current
-            else current.copy(loadingTurnImages = current.loadingTurnImages + key)
-        }
-        viewModelScope.launch {
-            val bytes = runCatching {
-                repository.loadImage(runId, "turn", turnId, version)
-            }.getOrNull()
-            updateIfCurrent(runId, sessionId) { current ->
-                current.copy(
-                    loadingTurnImages = current.loadingTurnImages - key,
-                    turnImages = if (bytes == null) current.turnImages else current.turnImages + (key to bytes),
-                )
-            }
-        }
-    }
-
-    private fun updateIfCurrent(
-        runId: String,
-        sessionId: String,
-        transform: (ChatUiState) -> ChatUiState,
-    ) {
-        mutableState.update { current ->
-            if (current.runId == runId && current.sessionId == sessionId) transform(current) else current
-        }
-    }
+    fun requestTurnImage(turnId: String, version: String) =
+        sceneImageController.requestTurnImage(turnId, version)
 
     fun clearNotice() {
         mutableState.update { it.copy(notice = "") }
@@ -1732,37 +894,11 @@ class ChatViewModel(
         factCorrectionsDelegate.cancel()
     }
 
-    private fun cancelRecoveryRequest() {
-        nextRecoveryRequestId += 1
-        recoveryJob?.cancel()
-        recoveryJob = null
-    }
-
-    private fun updateRecoveryState(
-        requestId: Long,
-        snapshot: ChatUiState,
-        transform: (ChatUiState) -> ChatUiState,
-    ) {
-        mutableState.update { current ->
-            if (
-                nextRecoveryRequestId == requestId &&
-                current.runId == snapshot.runId &&
-                current.sessionId == snapshot.sessionId
-            ) {
-                transform(current)
-            } else {
-                current
-            }
-        }
-    }
-
     private companion object {
         val messageKinds = setOf("dialogue", "narration", "plot", "fourth_wall")
         val pacingOptions = setOf("brief", "normal", "detailed")
         const val INITIAL_TRANSCRIPT_PAGE = 100
         const val EARLIER_TRANSCRIPT_PAGE = 100
         const val CHAT_DRAFT_SAVE_DEBOUNCE_MS = 350L
-        const val TURN_IMAGE_POLL_ATTEMPTS = 60
-        const val TURN_IMAGE_POLL_INTERVAL_MS = 3_000L
     }
 }
