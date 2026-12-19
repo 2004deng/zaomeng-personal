@@ -182,14 +182,16 @@ internal fun Transcript(
     val latestUserIndex = transcript.indexOfLast { item -> item.role == "user" }
     var followNewMessages by remember(session.sessionId) { mutableStateOf(true) }
     var unseenMessages by remember(session.sessionId) { mutableIntStateOf(0) }
-    var previousVisibleCount by remember(session.sessionId) {
-        mutableIntStateOf(
-            transcript.size + streamingReplies.size +
+    var scrollState by remember(session.sessionId) {
+        mutableStateOf(
+            TranscriptScrollState(
+                previousVisibleCount = transcript.size + streamingReplies.size +
                     (if (modelReasoning.isBlank()) 0 else 1) +
                     if (pendingUserMessage == null) 0 else 1,
+                previousSceneImageVersion = session.sceneImageVersion,
+            ),
         )
     }
-    var previousFirstKey by remember(session.sessionId) { mutableStateOf("") }
     val isAtBottom by remember(listState, bottomThresholdPx) {
         derivedStateOf {
             val layout = listState.layoutInfo
@@ -243,22 +245,40 @@ internal fun Transcript(
     val firstKey = transcript.firstOrNull()?.transcriptKey().orEmpty()
     val onlyOpening = readingLayout && session.cardGreetingIndex != null && session.transcriptCount <= 1 &&
         transcript.size == 1 && visibleCount == 1 && !sending
-    LaunchedEffect(visibleCount, lastContentIndex, contentRevision, sending, firstKey, onlyOpening) {
-        // 向上加载历史会整体前插：首条 key 变化且数量增加视为 prepend，不纳入“新消息”计数
-        val prepended = firstKey.isNotBlank() && firstKey != previousFirstKey &&
-            transcript.size != previousVisibleCount
-        val added = if (prepended) {
-            0
-        } else {
-            (visibleCount - previousVisibleCount).coerceAtLeast(0)
-        }
-        previousVisibleCount = visibleCount
-        previousFirstKey = firstKey
-        if (followNewMessages && !onlyOpening) {
-            listState.scrollToBottom(lastContentIndex, animated = false)
-            unseenMessages = 0
-        } else if (added > 0) {
-            unseenMessages = (unseenMessages + added).coerceAtMost(99)
+    LaunchedEffect(
+        visibleCount,
+        lastContentIndex,
+        contentRevision,
+        sending,
+        firstKey,
+        onlyOpening,
+        session.sceneImageVersion,
+        sceneImage != null,
+    ) {
+        val decision = decideTranscriptScroll(
+            input = TranscriptScrollInput(
+                visibleCount = visibleCount,
+                transcriptSize = transcript.size,
+                firstKey = firstKey,
+                sceneImageVersion = session.sceneImageVersion,
+                sceneImageAvailable = sceneImage != null,
+                showHistoryHeader = showHistoryHeader,
+                lastContentIndex = lastContentIndex,
+                followNewMessages = followNewMessages,
+                onlyOpening = onlyOpening,
+            ),
+            state = scrollState,
+        )
+        scrollState = decision.nextState
+        when {
+            decision.revealSceneImageIndex != null ->
+                listState.scrollToItem(decision.revealSceneImageIndex)
+            decision.scrollToBottomIndex != null -> {
+                listState.scrollToBottom(decision.scrollToBottomIndex, animated = false)
+                unseenMessages = 0
+            }
+            decision.addedCount > 0 ->
+                unseenMessages = (unseenMessages + decision.addedCount).coerceAtMost(99)
         }
     }
 
